@@ -255,6 +255,11 @@ button.ghost:hover { background: var(--hover); border-color: var(--border); }
 .muted { color: var(--muted); }
 
 .markdown-body { background: transparent !important; color: var(--fg); }
+.markdown-body .mermaid {
+  margin: 16px 0;
+  overflow: auto;
+  text-align: center;
+}
 
 /* hwpx 본문 영역 — 라이트 배경 강제(워드/한컴/구글닥스 패턴) */
 .hwpx-doc {

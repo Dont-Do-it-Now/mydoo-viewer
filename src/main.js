@@ -11,6 +11,13 @@ let currentDir = null;
 let currentFile = null;
 
 marked.setOptions({ gfm: true, breaks: false, headerIds: true, mangle: false });
+if (window.mermaid) {
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: mermaidTheme(),
+  });
+}
 
 const FILE_ICON = {
   md: "📝", markdown: "📝",
@@ -117,6 +124,7 @@ function renderFile(file) {
   if (kind === "markdown") {
     const html = marked.parse(content);
     viewer.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ["target"] });
+    renderMermaidBlocks();
     return;
   }
   if (kind === "html") {
@@ -192,6 +200,31 @@ function base64ToBytes(b64) {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
+}
+
+async function renderMermaidBlocks() {
+  if (!window.mermaid) return;
+  const blocks = viewer.querySelectorAll("pre > code.language-mermaid");
+  if (!blocks.length) return;
+
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: mermaidTheme(),
+  });
+
+  for (const code of blocks) {
+    const container = document.createElement("div");
+    container.className = "mermaid";
+    container.textContent = code.textContent;
+    code.parentElement.replaceWith(container);
+  }
+
+  try {
+    await mermaid.run({ nodes: viewer.querySelectorAll(".mermaid") });
+  } catch (err) {
+    console.error("Mermaid 렌더링 실패:", err);
+  }
 }
 
 function baseName(p) {
@@ -286,6 +319,9 @@ function currentTheme() {
   if (document.body.classList.contains("theme-dark")) return "dark";
   if (document.body.classList.contains("theme-light")) return "light";
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+function mermaidTheme() {
+  return currentTheme() === "dark" ? "dark" : "default";
 }
 function applyTheme(theme) {
   document.body.classList.remove("theme-light", "theme-dark");
