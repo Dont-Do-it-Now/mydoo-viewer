@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use serde::Serialize;
 use tauri::Manager;
 
@@ -14,6 +15,13 @@ struct OpenedFile {
     path: String,
     kind: String,
     content: String,
+    stamp: FileStamp,
+}
+
+#[derive(Serialize)]
+struct FileStamp {
+    modified_ms: u64,
+    size: u64,
 }
 
 fn ext_kind(path: &Path) -> Option<&'static str> {
@@ -108,9 +116,190 @@ fn home_dir() -> Option<String> {
 }
 
 #[tauri::command]
+fn file_stamp(path: String) -> Result<FileStamp, String> {
+    file_stamp_for(&PathBuf::from(path))
+}
+
+fn file_stamp_for(path: &Path) -> Result<FileStamp, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let modified_ms = meta
+        .modified()
+        .map_err(|e| e.to_string())?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis() as u64;
+    Ok(FileStamp {
+        modified_ms,
+        size: meta.len(),
+    })
+}
+
+#[tauri::command]
+fn open_external_link(target: String, base_path: Option<String>) -> Result<(), String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("빈 링크입니다.".into());
+    }
+
+    let open_target = resolve_link_target(target, base_path.as_deref())?;
+    open_with_default_app(&open_target)
+}
+
+fn resolve_link_target(target: &str, base_path: Option<&str>) -> Result<String, String> {
+    if let Some(local_path) = tauri_localhost_path(target) {
+        if let Some(base) = base_path.and_then(|p| Path::new(p).parent()) {
+            return Ok(base.join(local_path).to_string_lossy().to_string());
+        }
+        return Ok(local_path);
+    }
+
+    if has_uri_scheme(target) {
+        if let Some(file_path) = target.strip_prefix("file://") {
+            #[cfg(windows)]
+            return Ok(file_path.trim_start_matches('/').to_string());
+            #[cfg(not(windows))]
+            return Ok(file_path.to_string());
+        }
+        return Ok(target.to_string());
+    }
+
+    if target.starts_with("//") {
+        return Ok(format!("https:{}", target));
+    }
+
+    if looks_like_email(target) {
+        return Ok(format!("mailto:{}", target));
+    }
+
+    if let Some(base) = base_path.and_then(|p| Path::new(p).parent()) {
+        let linked_path = base.join(target);
+        if linked_path.exists() {
+            return Ok(linked_path.to_string_lossy().to_string());
+        }
+    }
+
+    if looks_like_web_url(target) {
+        return Ok(format!("https://{}", target));
+    }
+
+    let path = PathBuf::from(target);
+    if path.is_absolute() {
+        return Ok(path.to_string_lossy().to_string());
+    }
+
+    if let Some(base) = base_path.and_then(|p| Path::new(p).parent()) {
+        return Ok(base.join(path).to_string_lossy().to_string());
+    }
+
+    Ok(target.to_string())
+}
+
+fn tauri_localhost_path(target: &str) -> Option<String> {
+    let path = target
+        .strip_prefix("http://tauri.localhost/")
+        .or_else(|| target.strip_prefix("https://tauri.localhost/"))?;
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    Some(percent_decode(path).replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push(a * 16 + b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn has_uri_scheme(target: &str) -> bool {
+    target
+        .find(':')
+        .is_some_and(|idx| {
+            target[..idx]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        })
+}
+
+fn looks_like_email(target: &str) -> bool {
+    if target.contains(char::is_whitespace) || target.contains('/') {
+        return false;
+    }
+    let Some((local, domain)) = target.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && looks_like_domain(domain)
+}
+
+fn looks_like_web_url(target: &str) -> bool {
+    if target.contains(char::is_whitespace) || target.contains('\\') || target.contains('@') {
+        return false;
+    }
+    let host = target
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    host.starts_with("www.") || looks_like_domain(host)
+}
+
+fn looks_like_domain(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || !host.contains('.') {
+        return false;
+    }
+    host.split('.').all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+fn open_with_default_app(target: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let status = Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", target])
+        .status();
+
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(target).status();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = Command::new("xdg-open").arg(target).status();
+
+    status
+        .map_err(|e| e.to_string())
+        .and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err(format!("기본 앱 실행 실패: {}", s))
+            }
+        })
+}
+
+#[tauri::command]
 async fn read_file(app: tauri::AppHandle, path: String) -> Result<OpenedFile, String> {
     let p = PathBuf::from(&path);
     let kind = ext_kind(&p).ok_or_else(|| format!("Unsupported file: {}", path))?;
+    let stamp = file_stamp_for(&p)?;
     match kind {
         "markdown" | "html" | "text" => {
             let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
@@ -119,6 +308,7 @@ async fn read_file(app: tauri::AppHandle, path: String) -> Result<OpenedFile, St
                 path: path.clone(),
                 kind: kind.to_string(),
                 content,
+                stamp,
             })
         }
         "docx" => {
@@ -129,6 +319,7 @@ async fn read_file(app: tauri::AppHandle, path: String) -> Result<OpenedFile, St
                 path: path.clone(),
                 kind: "docx".into(),
                 content: b64,
+                stamp,
             })
         }
         "hwpx" => {
@@ -137,6 +328,7 @@ async fn read_file(app: tauri::AppHandle, path: String) -> Result<OpenedFile, St
                 path: path.clone(),
                 kind: kind.to_string(),
                 content: html,
+                stamp,
             })
         }
         "hwp" => {
@@ -145,6 +337,7 @@ async fn read_file(app: tauri::AppHandle, path: String) -> Result<OpenedFile, St
                 path: path.clone(),
                 kind: "hwp".into(),
                 content: text,
+                stamp,
             })
         }
         _ => Err("Unsupported".into()),
@@ -275,6 +468,8 @@ pub fn run() {
             list_drives,
             home_dir,
             read_file,
+            file_stamp,
+            open_external_link,
             open_file_dialog,
             open_dir_dialog,
             initial_file,

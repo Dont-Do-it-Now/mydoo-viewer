@@ -6,9 +6,17 @@ const tree = $("#tree");
 const viewer = $("#viewer");
 const currentFileLabel = $("#current-file");
 const sidebarPath = $("#sidebar-path");
+const toast = $("#toast");
+const linkMenu = $("#link-menu");
+const linkMenuOpen = $("#link-menu-open");
+const linkMenuCopy = $("#link-menu-copy");
 
 let currentDir = null;
 let currentFile = null;
+let currentFileStamp = null;
+let checkingReload = false;
+let toastTimer = null;
+let contextLink = null;
 
 marked.setOptions({ gfm: true, breaks: false, headerIds: true, mangle: false });
 if (window.mermaid) {
@@ -55,7 +63,7 @@ function renderTree(entries) {
     li.addEventListener("click", () => {
       if (e.is_dir) loadDir(e.path);
       else {
-        openFile(e.path);
+        openFile(e.path, { pushHistory: true });
         markActive(li);
       }
     });
@@ -88,16 +96,170 @@ function markActive(li) {
   li.classList.add("active");
 }
 
-async function openFile(path) {
+async function openFile(path, options = {}) {
+  const previousFile = currentFile;
   try {
-    currentFile = path;
     currentFileLabel.textContent = path;
     document.title = `${baseName(path)} — Mydoo Viewer`;
     const file = await invoke("read_file", { path });
+    currentFile = path;
+    currentFileStamp = file.stamp;
     renderFile(file);
+    updateFileHistory(path, previousFile, options);
   } catch (err) {
+    currentFile = null;
+    currentFileStamp = null;
     showError(friendlyError(err, path));
   }
+}
+
+function updateFileHistory(path, previousFile, options) {
+  if (options.replaceHistory) {
+    history.replaceState({ file: path }, "");
+    return;
+  }
+  if (!options.pushHistory || history.state?.file === path) return;
+  if (previousFile && !history.state?.file) {
+    history.replaceState({ file: previousFile }, "");
+  }
+  history.pushState({ file: path }, "");
+}
+
+async function reloadFileIfChanged() {
+  if (!currentFile || !currentFileStamp || checkingReload) return;
+  checkingReload = true;
+  try {
+    const nextStamp = await invoke("file_stamp", { path: currentFile });
+    if (
+      nextStamp.modified_ms !== currentFileStamp.modified_ms ||
+      nextStamp.size !== currentFileStamp.size
+    ) {
+      await openFile(currentFile);
+      highlightInTree(currentFile);
+      showToast("파일 변경사항이 있어 다시 불러왔습니다.");
+    }
+  } catch (err) {
+    showError(friendlyError(err, currentFile));
+  } finally {
+    checkingReload = false;
+  }
+}
+
+function showToast(message) {
+  if (!toast) return;
+  toast.textContent = message;
+  toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.classList.remove("show");
+  }, 2600);
+}
+
+async function openExternalLink(anchor) {
+  const href = anchor.getAttribute("href");
+  if (!href || href.startsWith("#")) return;
+
+  const localPath = anchor.dataset.localPath;
+  if (localPath && isViewerFile(localPath)) {
+    await openFile(localPath, { pushHistory: true });
+    highlightInTree(localPath);
+    return;
+  }
+
+  try {
+    await invoke("open_external_link", {
+      target: href,
+      basePath: currentFile,
+    });
+  } catch (err) {
+    showToast(`링크를 열 수 없음: ${err}`);
+  }
+}
+
+function normalizeViewerLinks() {
+  viewer.querySelectorAll("a[href]").forEach((anchor) => {
+    const rawHref = anchor.getAttribute("href")?.trim();
+    if (!rawHref || rawHref.startsWith("#")) return;
+
+    const localPath = localPathFromHref(rawHref) || localPathFromHref(anchor.href);
+    if (localPath) {
+      anchor.dataset.localPath = localPath;
+      setLinkHref(anchor, fileUrl(localPath));
+      return;
+    }
+
+    if (looksLikeEmail(rawHref)) {
+      setLinkHref(anchor, `mailto:${rawHref}`);
+      return;
+    }
+
+    if (rawHref.startsWith("//")) {
+      setLinkHref(anchor, `https:${rawHref}`);
+      return;
+    }
+
+    if (!hasUriScheme(rawHref) && looksLikeWebUrl(rawHref)) {
+      setLinkHref(anchor, `https://${rawHref}`);
+    }
+  });
+}
+
+function localPathFromHref(href) {
+  const local = href.match(/^https?:\/\/tauri\.localhost\/([^?#]*)/i);
+  if (local) return joinWithCurrentDir(decodeURIComponent(local[1]).replace(/\//g, "\\"));
+  if (hasUriScheme(href) || href.startsWith("//")) return null;
+  if (!currentFile || looksLikeEmail(href)) return null;
+  const decodedHref = safeDecodeURIComponent(href);
+  if (isViewerFile(decodedHref)) return joinWithCurrentDir(decodedHref.replace(/\//g, "\\"));
+  if (looksLikeWebUrl(href)) return null;
+  return joinWithCurrentDir(decodedHref.replace(/\//g, "\\"));
+}
+
+function setLinkHref(anchor, href) {
+  anchor.setAttribute("href", href);
+  anchor.href = href;
+}
+
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function joinWithCurrentDir(path) {
+  if (/^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\")) return path;
+  const dir = currentFile.replace(/[\\/][^\\/]*$/, "");
+  return `${dir}\\${path}`;
+}
+
+function fileUrl(path) {
+  const normalized = path.replace(/\\/g, "/");
+  if (/^[A-Za-z]:\//.test(normalized)) {
+    const drive = normalized.slice(0, 2);
+    const rest = normalized.slice(3).split("/").map(encodeURIComponent).join("/");
+    return `file:///${drive}/${rest}`;
+  }
+  return `file://${normalized.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function isViewerFile(path) {
+  return /\.(md|markdown|html?|txt|docx|hwp|hwpx)$/i.test(path);
+}
+
+function hasUriScheme(value) {
+  return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value);
+}
+
+function looksLikeEmail(value) {
+  return !/[\s/]/.test(value) && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
+}
+
+function looksLikeWebUrl(value) {
+  if (/[\s\\@]/.test(value)) return false;
+  const host = value.split(/[/?#]/)[0];
+  return host.startsWith("www.") || /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(host);
 }
 
 function friendlyError(err, path) {
@@ -124,6 +286,7 @@ function renderFile(file) {
   if (kind === "markdown") {
     const html = marked.parse(content);
     viewer.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ["target"] });
+    normalizeViewerLinks();
     renderMermaidBlocks();
     return;
   }
@@ -133,6 +296,7 @@ function renderFile(file) {
       FORBID_TAGS: ["script", "iframe", "object", "embed", "link"],
       FORBID_ATTR: ["onerror", "onload", "onclick"],
     });
+    normalizeViewerLinks();
     return;
   }
   if (kind === "text") {
@@ -147,6 +311,7 @@ function renderFile(file) {
     const bytes = base64ToBytes(content);
     mammoth.convertToHtml({ arrayBuffer: bytes.buffer }).then((result) => {
       viewer.innerHTML = DOMPurify.sanitize(result.value);
+      normalizeViewerLinks();
     }).catch((e) => showError(`docx 변환 실패: ${e}`));
     return;
   }
@@ -181,6 +346,7 @@ function renderFile(file) {
 
     // hwpx 본문 컨테이너로 감싸 라이트 배경 영역으로 명확히 격리
     viewer.innerHTML = `<div class="hwpx-doc">${tmp.innerHTML}</div>`;
+    normalizeViewerLinks();
     return;
   }
   if (kind === "hwp") {
@@ -336,6 +502,46 @@ $("#btn-theme").addEventListener("click", () => {
   applyTheme(next);
 });
 
+function handleViewerLinkOpen(e) {
+  if (e.button !== 0) return;
+  const anchor = e.target.closest("a[href]");
+  if (!anchor || !viewer.contains(anchor)) return;
+  e.preventDefault();
+  openExternalLink(anchor);
+}
+
+viewer.addEventListener("click", handleViewerLinkOpen);
+viewer.addEventListener("contextmenu", (e) => {
+  const anchor = e.target.closest("a[href]");
+  if (!anchor || !viewer.contains(anchor)) {
+    hideLinkMenu();
+    return;
+  }
+  e.preventDefault();
+  contextLink = anchor;
+  showLinkMenu(e.clientX, e.clientY);
+});
+
+linkMenuOpen.addEventListener("click", () => {
+  if (contextLink) openExternalLink(contextLink);
+  hideLinkMenu();
+});
+
+linkMenuCopy.addEventListener("click", async () => {
+  if (!contextLink) return;
+  await navigator.clipboard.writeText(contextLink.href);
+  hideLinkMenu();
+  showToast("링크를 복사했습니다.");
+});
+
+document.addEventListener("click", (e) => {
+  if (!linkMenu.hidden && !linkMenu.contains(e.target)) hideLinkMenu();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideLinkMenu();
+});
+
 // 키바인딩
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
@@ -346,6 +552,31 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function showLinkMenu(x, y) {
+  linkMenu.hidden = false;
+  const rect = linkMenu.getBoundingClientRect();
+  const left = Math.min(x, window.innerWidth - rect.width - 8);
+  const top = Math.min(y, window.innerHeight - rect.height - 8);
+  linkMenu.style.left = `${Math.max(8, left)}px`;
+  linkMenu.style.top = `${Math.max(8, top)}px`;
+}
+
+function hideLinkMenu() {
+  linkMenu.hidden = true;
+  contextLink = null;
+}
+
+window.addEventListener("focus", reloadFileIfChanged);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) reloadFileIfChanged();
+});
+window.addEventListener("popstate", async (e) => {
+  const path = e.state?.file;
+  if (!path || path === currentFile) return;
+  await openFile(path);
+  highlightInTree(path);
+});
+
 // 시작: 더블클릭으로 들어온 파일이 있으면 그 부모를 사이드바에 띄우고 파일 연다 (사이드바 자동 펼침)
 (async () => {
   const initial = await invoke("initial_file");
@@ -353,7 +584,7 @@ document.addEventListener("keydown", (e) => {
     document.body.classList.remove("no-sidebar");
     const parent = await invoke("parent_dir", { path: initial });
     if (parent) await loadDir(parent);
-    await openFile(initial);
+    await openFile(initial, { replaceHistory: true });
     highlightInTree(initial);
   }
 })();
