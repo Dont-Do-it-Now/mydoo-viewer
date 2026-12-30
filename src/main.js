@@ -167,10 +167,15 @@ async function openExternalLink(anchor) {
   }
 
   try {
-    await invoke("open_external_link", {
+    const result = await invoke("open_external_link", {
       target: href,
       basePath: currentFile,
     });
+    // 지원 문서로 확인된 로컬 파일은 외부 앱 대신 뷰어 안에서 연다.
+    if (result?.action === "view" && result.path) {
+      await openFile(result.path, { pushHistory: true });
+      highlightInTree(result.path);
+    }
   } catch (err) {
     showToast(`링크를 열 수 없음: ${err}`);
   }

@@ -134,64 +134,151 @@ fn file_stamp_for(path: &Path) -> Result<FileStamp, String> {
     })
 }
 
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum LinkOpen {
+    /// http/https/mailto 링크를 기본 앱(브라우저·메일)으로 열었다.
+    External,
+    /// 뷰어가 지원하는 로컬 문서 — 프론트엔드가 뷰어 안에서 연다.
+    View { path: String },
+}
+
+enum LinkTarget {
+    Url(String),
+    Local(PathBuf),
+}
+
 #[tauri::command]
-fn open_external_link(target: String, base_path: Option<String>) -> Result<(), String> {
+fn open_external_link(target: String, base_path: Option<String>) -> Result<LinkOpen, String> {
     let target = target.trim();
     if target.is_empty() {
         return Err("빈 링크입니다.".into());
     }
 
-    let open_target = resolve_link_target(target, base_path.as_deref())?;
-    open_with_default_app(&open_target)
+    match resolve_link_target(target, base_path.as_deref())? {
+        LinkTarget::Url(url) => {
+            open_with_default_app(&url)?;
+            Ok(LinkOpen::External)
+        }
+        LinkTarget::Local(path) => {
+            let path = validate_local_document(&path)?;
+            Ok(LinkOpen::View { path })
+        }
+    }
 }
 
-fn resolve_link_target(target: &str, base_path: Option<&str>) -> Result<String, String> {
+fn resolve_link_target(target: &str, base_path: Option<&str>) -> Result<LinkTarget, String> {
+    let base_dir = base_path.and_then(|p| Path::new(p).parent());
+
     if let Some(local_path) = tauri_localhost_path(target) {
-        if let Some(base) = base_path.and_then(|p| Path::new(p).parent()) {
-            return Ok(base.join(local_path).to_string_lossy().to_string());
+        if let Some(base) = base_dir {
+            return Ok(LinkTarget::Local(base.join(local_path)));
         }
-        return Ok(local_path);
+        return Ok(LinkTarget::Local(PathBuf::from(local_path)));
     }
 
-    if has_uri_scheme(target) {
-        if let Some(file_path) = target.strip_prefix("file://") {
-            #[cfg(windows)]
-            return Ok(file_path.trim_start_matches('/').to_string());
-            #[cfg(not(windows))]
-            return Ok(file_path.to_string());
-        }
-        return Ok(target.to_string());
+    if is_unc_like(target) {
+        return Err("네트워크 경로(UNC) 링크는 열 수 없습니다.".into());
     }
 
-    if target.starts_with("//") {
-        return Ok(format!("https:{}", target));
+    if !is_windows_drive_path(target) && has_uri_scheme(target) {
+        let scheme = target.split(':').next().unwrap_or("").to_ascii_lowercase();
+        return match scheme.as_str() {
+            "http" | "https" | "mailto" => Ok(LinkTarget::Url(target.to_string())),
+            "file" => file_url_to_path(target).map(LinkTarget::Local),
+            _ => Err(format!("허용되지 않는 링크 형식입니다: {}:", scheme)),
+        };
     }
 
     if looks_like_email(target) {
-        return Ok(format!("mailto:{}", target));
+        return Ok(LinkTarget::Url(format!("mailto:{}", target)));
     }
 
-    if let Some(base) = base_path.and_then(|p| Path::new(p).parent()) {
+    if let Some(base) = base_dir {
         let linked_path = base.join(target);
         if linked_path.exists() {
-            return Ok(linked_path.to_string_lossy().to_string());
+            return Ok(LinkTarget::Local(linked_path));
         }
     }
 
     if looks_like_web_url(target) {
-        return Ok(format!("https://{}", target));
+        return Ok(LinkTarget::Url(format!("https://{}", target)));
     }
 
     let path = PathBuf::from(target);
     if path.is_absolute() {
-        return Ok(path.to_string_lossy().to_string());
+        return Ok(LinkTarget::Local(path));
     }
 
-    if let Some(base) = base_path.and_then(|p| Path::new(p).parent()) {
-        return Ok(base.join(path).to_string_lossy().to_string());
+    if let Some(base) = base_dir {
+        return Ok(LinkTarget::Local(base.join(path)));
     }
 
-    Ok(target.to_string())
+    Ok(LinkTarget::Local(path))
+}
+
+/// `file:///C:/a/b.md`, `file:///home/a/b.md`, `file://localhost/...` 를 로컬 경로로 바꾼다.
+/// 호스트가 붙은 file URL(`file://server/share/...`)은 UNC 경로이므로 거부한다.
+fn file_url_to_path(target: &str) -> Result<PathBuf, String> {
+    let rest = &target["file:".len()..];
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let rest = match rest.get(.."localhost/".len()) {
+        Some(host) if host.eq_ignore_ascii_case("localhost/") => &rest["localhost".len()..],
+        _ => rest,
+    };
+    if !rest.starts_with('/') {
+        return Err("네트워크 경로(UNC) 링크는 열 수 없습니다.".into());
+    }
+    let decoded = percent_decode(rest);
+    if is_unc_like(&decoded) {
+        return Err("네트워크 경로(UNC) 링크는 열 수 없습니다.".into());
+    }
+    #[cfg(windows)]
+    {
+        let without_slash = &decoded[1..];
+        if is_windows_drive_path(without_slash) {
+            return Ok(PathBuf::from(without_slash));
+        }
+    }
+    Ok(PathBuf::from(decoded))
+}
+
+/// 링크로 열 수 있는 로컬 파일인지 확인한다: UNC 아님, 실제 존재하는 파일, 뷰어 지원 확장자.
+/// 실행 파일·스크립트·바로가기(.exe/.bat/.lnk 등)는 여기서 걸러진다.
+fn validate_local_document(path: &Path) -> Result<String, String> {
+    let shown = path.to_string_lossy().to_string();
+    if is_unc_like(&shown) {
+        return Err("네트워크 경로(UNC) 링크는 열 수 없습니다.".into());
+    }
+    if !path.is_file() {
+        return Err(format!("파일을 찾을 수 없습니다: {}", shown));
+    }
+    if ext_kind(path).is_none() {
+        return Err(format!(
+            "뷰어가 지원하지 않는 파일 형식이라 열지 않았습니다: {}",
+            shown
+        ));
+    }
+    Ok(shown)
+}
+
+/// `\\server\share`, `//server/share`, `\\?\`, `\\.\` 처럼 구분자 두 개로 시작하는 경로.
+fn is_unc_like(target: &str) -> bool {
+    let mut chars = target.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('\\' | '/'), Some('\\' | '/'))
+    )
+}
+
+/// `C:\...`, `C:/...`, `C:` 처럼 드라이브 문자로 시작하는 Windows 경로 (URI 스킴으로 오인하지 않기 위해).
+fn is_windows_drive_path(target: &str) -> bool {
+    let bytes = target.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || matches!(bytes[2], b'\\' | b'/'))
 }
 
 fn tauri_localhost_path(target: &str) -> Option<String> {
