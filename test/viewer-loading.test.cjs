@@ -688,6 +688,42 @@ test("Ctrl+F searches literal text across inline nodes and navigates matches wit
   assert.equal(nodes[0].data,"Find ");
 });
 
+test("case-sensitive find changes literal matches and restores case-insensitive search", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes=h.textGroups([["Alpha", "+"],["alpha+"],["ALPHA+"]]);
+  h.key("f");
+  const caseOption=h.node("#find-match-case");
+  caseOption.checked=true;
+  h.node("#find-query").value="Alpha+";
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 1");
+  assert.equal(h.highlight().startContainer,nodes[0]);
+  assert.equal(h.highlight().endContainer,nodes[1]);
+  caseOption.checked=false;
+  caseOption.change();
+  assert.equal(h.node("#find-status").textContent,"1 / 3");
+  h.click("#find-next");
+  assert.equal(h.highlight().startContainer,nodes[2]);
+  caseOption.checked=true;
+  caseOption.change();
+  assert.equal(h.node("#find-status").textContent,"1 / 1");
+  assert.equal(h.highlight().startContainer,nodes[0]);
+  h.key("Escape",{ctrlKey:false});
+  h.key("f");
+  assert.equal(h.node("#find-status").textContent,"1 / 1");
+  h.node("#find-query").value="aLpHa+";
+  h.node("#find-query").input();
+  assert.match(h.node("#find-status").textContent,/없음/);
+  assert.equal(h.highlight(),undefined);
+  assert.equal(h.node("#find-next").disabled,true);
+  caseOption.checked=false;
+  caseOption.change();
+  assert.equal(h.node("#find-status").textContent,"1 / 3");
+});
+
 test("find ignores hidden text and does not join separate blocks or line breaks", async () => {
   const h=harness();
   const opened=h.open("fixture.html");

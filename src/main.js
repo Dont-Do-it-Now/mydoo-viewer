@@ -15,6 +15,7 @@ const outlinePanel = $("#document-outline");
 const findButton = $("#btn-find");
 const findPanel = $("#find-panel");
 const findInput = $("#find-query");
+const findMatchCase = $("#find-match-case");
 const findStatus = $("#find-status");
 const findPrev = $("#find-prev");
 const findNext = $("#find-next");
@@ -827,7 +828,7 @@ function runFind() {
   if (!query) { findStatus.textContent = "검색어를 입력하세요."; return; }
   if (query.length > 200) { findStatus.textContent = "검색어는 최대 200자입니다."; return; }
   const escaped = Array.from(query, ch => "\\^$.*+?()[]{}|".includes(ch) ? "\\" + ch : ch).join("");
-  const pattern = new RegExp(escaped, "giu");
+  const pattern = new RegExp(escaped, findMatchCase.checked ? "gu" : "giu");
   let block = null;
   let parts = [], segments = [], length = 0;
   const scanBlock = () => {
@@ -893,6 +894,7 @@ function showFindMatch(index) {
 resetDocumentFind();
 findButton.addEventListener("click", () => findPanel.hidden ? openFind() : closeFind(true));
 findInput.addEventListener("input", runFind);
+findMatchCase.addEventListener("change", runFind);
 findInput.addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); showFindMatch(findIndex + (e.shiftKey ? -1 : 1)); }
 });
