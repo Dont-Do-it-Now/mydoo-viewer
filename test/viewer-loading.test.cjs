@@ -726,6 +726,65 @@ test("case-sensitive find changes literal matches and restores case-insensitive 
   assert.equal(h.node("#find-status").textContent,"1 / 3");
 });
 
+test("whole-word find excludes Unicode letter, mark, number and connector neighbors", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes=h.textGroups([["cat","alog"],["CAT"],["cat_2"],["cat!"],["𐐀cat"],["cat\u0301"],["cat"]]);
+  h.key("f");
+  h.node("#find-query").value="cat";
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 7");
+  const option=h.node("#find-whole-word");
+  option.checked=true;
+  // Running the same query after checking must skip prefix/embedded words.
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 3");
+  assert.equal(h.highlight().startContainer,nodes[2]);
+  h.click("#find-next");
+  assert.equal(h.highlight().startContainer,nodes[4]);
+  h.node("#find-match-case").checked=true;
+  h.node("#find-match-case").change();
+  assert.equal(h.node("#find-status").textContent,"1 / 2");
+  assert.equal(h.highlight().startContainer,nodes[4]);
+  option.checked=false;option.change();
+  assert.equal(h.node("#find-status").textContent,"1 / 6");
+});
+
+test("whole-word find handles Korean inline text and overlapping rejected candidates", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes=h.textGroups([["한","글"],["한글테스트"],["한글."],["앞한글"],["한글_파일"],["xa a a"]]);
+  h.key("f");
+  const option=h.node("#find-whole-word");
+  option.checked=true;
+  h.node("#find-query").value="한글";h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 2");
+  assert.equal(h.highlight().startContainer,nodes[0]);
+  assert.equal(h.highlight().endContainer,nodes[1]);
+  h.node("#find-query").value="a a";h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 1");
+  assert.equal(h.highlight().startOffset,3);
+});
+
+test("whole-word match cap counts accepted words, not rejected substrings", async () => {
+  const h=harness();
+  const opened=h.open("fixture.txt");
+  h.pending.get("read_file:fixture.txt").resolve(text("fixture"));
+  await opened;
+  h.textGroups([["catalog ".repeat(1100)+"cat"]]);
+  h.key("f");h.node("#find-query").value="cat";h.node("#find-query").input();
+  assert.match(h.node("#find-status").textContent,/1000\+/);
+  h.node("#find-whole-word").checked=true;
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 1");
+  h.node("#find-highlight-all").checked=true;h.node("#find-highlight-all").change();
+  assert.equal(h.allHighlights().ranges.length,1);
+});
+
 test("highlight-all search keeps current result distinct and does not rerun on toggle", async () => {
   const h=harness();
   const opened=h.open("fixture.html");

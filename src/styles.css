@@ -468,9 +468,9 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 #find-panel[hidden] { display: none; }
 #find-query { flex: 1 1 130px; min-width: 0; padding: 5px 8px; font: inherit;
   color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
-#find-case-label, #find-all-label { display: inline-flex; align-items: center; gap: 4px;
+#find-case-label, #find-word-label, #find-all-label { display: inline-flex; align-items: center; gap: 4px;
   color: var(--fg); font-size: 12px; white-space: nowrap; cursor: pointer; }
-#find-case-label input, #find-all-label input { margin: 0; cursor: pointer; }
+#find-case-label input, #find-word-label input, #find-all-label input { margin: 0; cursor: pointer; }
 #find-status { color: var(--muted); font-size: 12px; min-width: 5em; }
 ::highlight(mydoo-find-all) { background-color: #fff0b3; color: #151515; }
 ::highlight(mydoo-find) { background-color: #f8c348; color: #151515; }

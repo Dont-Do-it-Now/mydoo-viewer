@@ -16,6 +16,7 @@ const findButton = $("#btn-find");
 const findPanel = $("#find-panel");
 const findInput = $("#find-query");
 const findMatchCase = $("#find-match-case");
+const findWholeWord = $("#find-whole-word");
 const findHighlightAll = $("#find-highlight-all");
 const findStatus = $("#find-status");
 const findPrev = $("#find-prev");
@@ -842,6 +843,19 @@ function visibleTextNode(node) {
   // Text hidden by style/ancestor layout is not a document search result.
   return parent.getClientRects().length > 0 && getComputedStyle(parent).visibility === "visible";
 }
+// A word constituent includes Unicode letters, marks, numbers, connector
+// punctuation and join controls. Inspect whole code points, not UTF-16
+// halves, so non-BMP letters and combining marks are not mistaken for gaps.
+const findWordCharacter = /[\p{L}\p{M}\p{N}\p{Pc}\u200c\u200d]/u;
+function isFindWordCharacterAt(text, index) {
+  if (index < 0 || index >= text.length) return false;
+  const unit = text.charCodeAt(index);
+  if (index > 0 && unit >= 0xdc00 && unit <= 0xdfff) {
+    const previous = text.charCodeAt(index - 1);
+    if (previous >= 0xd800 && previous <= 0xdbff) index--;
+  }
+  return findWordCharacter.test(String.fromCodePoint(text.codePointAt(index)));
+}
 function runFind() {
   clearFindMatches();
   if (findButton.disabled || findPanel.hidden) return;
@@ -850,6 +864,7 @@ function runFind() {
   if (query.length > 200) { findStatus.textContent = "검색어는 최대 200자입니다."; return; }
   const escaped = Array.from(query, ch => "\\^$.*+?()[]{}|".includes(ch) ? "\\" + ch : ch).join("");
   const pattern = new RegExp(escaped, findMatchCase.checked ? "gu" : "giu");
+  const wholeWord = findWholeWord.checked;
   let block = null;
   let parts = [], segments = [], length = 0;
   const scanBlock = () => {
@@ -858,8 +873,14 @@ function runFind() {
     pattern.lastIndex = 0;
     let match, startIndex = 0, endIndex = 0;
     while ((match = pattern.exec(text))) {
-      if (findMatches.length === FIND_LIMIT) { findCapped = true; break; }
       const start = match.index, end = start + match[0].length;
+      if (wholeWord &&
+          (isFindWordCharacterAt(text, start - 1) || isFindWordCharacterAt(text, end))) {
+        // A rejected occurrence must not hide an overlapping valid one.
+        pattern.lastIndex = start + (text.codePointAt(start) > 0xffff ? 2 : 1);
+        continue;
+      }
+      if (findMatches.length === FIND_LIMIT) { findCapped = true; break; }
       while (startIndex + 1 < segments.length && start >= segments[startIndex].end) startIndex++;
       endIndex = Math.max(endIndex, startIndex);
       while (endIndex + 1 < segments.length && end > segments[endIndex].end) endIndex++;
@@ -922,6 +943,7 @@ findHighlightAll.addEventListener("change", updateAllFindHighlights);
 findButton.addEventListener("click", () => findPanel.hidden ? openFind() : closeFind(true));
 findInput.addEventListener("input", runFind);
 findMatchCase.addEventListener("change", runFind);
+findWholeWord.addEventListener("change", runFind);
 findInput.addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); showFindMatch(findIndex + (e.shiftKey ? -1 : 1)); }
 });
