@@ -10,12 +10,14 @@ const source = process.env.MYDOO_TEST_SOURCE
 
 function harness(initialStorage = {}) {
   const saved = new Map(Object.entries(initialStorage));
+  const historyWrites = [];
   const documentHandlers = new Map();
+  const windowHandlers = new Map();
   const pending = new Map();
   const nodes = new Map();
   function element() {
     return { dataset: {}, style: { zoom: "" }, disabled: false, classList: { add() {}, remove() {}, contains() { return false; } },
-      addEventListener(type, handler) { this[type] = handler; }, querySelectorAll() { return []; },
+      addEventListener(type, handler) { this[type] = handler; }, querySelectorAll() { return []; }, contains() { return true; },
       set innerHTML(value) { this.textContent = value; },
       appendChild(child) { this.textContent = child.textContent; } };
   }
@@ -32,19 +34,22 @@ function harness(initialStorage = {}) {
         if (command === "initial_file") return Promise.resolve(null);
         return new Promise((resolve, reject) => pending.set(command + ":" + args.path, { resolve, reject }));
       } } },
-      addEventListener() {}, matchMedia() { return { matches: false }; }
+      addEventListener(type, handler) { windowHandlers.set(type, handler); }, matchMedia() { return { matches: false }; }
     },
     marked: { setOptions() {} },
     localStorage: { getItem(key) { return saved.get(key) ?? null; },
       setItem(key, value) { saved.set(key, value); } },
-    history: { state: null, replaceState() {}, pushState() {} },
+    history: { state: null, replaceState(value) { this.state = value; historyWrites.push(value.file); }, pushState(value) { this.state = value; historyWrites.push(value.file); } },
     Uint8Array, atob,
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
     DOMPurify: { sanitize(value) { return value; } },
   });
   vm.runInContext(source, context);
   return { context, pending, read: () => document.querySelector("#viewer").textContent,
-    open: name => vm.runInContext("openFile(" + JSON.stringify(name) + ")", context),
+    open: (name, options = {}) => vm.runInContext("openFile(" + JSON.stringify(name) + "," + JSON.stringify(options) + ")", context),
+    link: href => { context.testAnchor = { dataset: {}, getAttribute: () => href }; return vm.runInContext("openExternalLink(testAnchor)", context); },
+    historyWrites,
+    pop: file => windowHandlers.get("popstate")({ state: { file } }),
     current: () => vm.runInContext("currentFile", context),
     reload: () => vm.runInContext("reloadFileIfChanged()", context),
     directory: name => vm.runInContext("loadDir(" + JSON.stringify(name) + ")", context),
@@ -88,11 +93,12 @@ test("late DOCX conversion cannot replace a newer document", async () => {
   const h = harness();
   const a = h.open("a.docx");
   h.pending.get("read_file:a.docx").resolve({ ...text(""), kind: "docx" });
-  await a;
+  await new Promise(setImmediate);
   const b = h.open("b.txt");
   h.pending.get("read_file:b.txt").resolve(text("B"));
   await b;
   h.pending.get("docx").resolve({ value: "A" });
+  await a;
   await Promise.resolve();
   assert.equal(h.read(), "B");
   assert.equal(h.current(), "b.txt");
@@ -262,4 +268,86 @@ test("zoom ignores unmodified and unrelated shortcuts but handles Ctrl equals an
   assert.equal(h.node("#viewer").style.zoom, "1.1");
   assert.equal(h.key("-", { ctrlKey: false, metaKey: true }), true);
   assert.equal(h.node("#viewer").style.zoom, "1");
+});
+
+test("switching to a new document removes old content while its read is pending", async () => {
+  const h = harness();
+  const a = h.open("old.txt");
+  h.pending.get("read_file:old.txt").resolve(text("OLD"));
+  await a;
+  const b = h.open("new.txt");
+  assert.notEqual(h.read(), "OLD");
+  h.pending.get("read_file:new.txt").resolve(text("NEW"));
+  await b;
+  assert.equal(h.read(), "NEW");
+});
+
+test("DOCX conversion remains pending until content is ready and does not enter history early", async () => {
+  const h = harness();
+  const a = h.open("old.txt", { pushHistory: true });
+  h.pending.get("read_file:old.txt").resolve(text("OLD"));
+  await a;
+  const b = h.open("new.docx", { pushHistory: true });
+  h.pending.get("read_file:new.docx").resolve({ ...text(""), kind: "docx" });
+  await new Promise(setImmediate);
+  assert.deepEqual(h.historyWrites, ["old.txt"]);
+  assert.notEqual(h.read(), "OLD");
+  await h.reload();
+  assert.equal(h.pending.has("file_stamp:new.docx"), false);
+  h.pending.get("docx").resolve({ value: "NEW DOC" });
+  await b;
+  assert.equal(h.read(), "NEW DOC");
+  assert.deepEqual(h.historyWrites, ["old.txt", "new.docx"]);
+});
+
+test("a delayed native local link cannot replace a more recently selected document", async () => {
+  const h = harness();
+  const a = h.open("old.txt");
+  h.pending.get("read_file:old.txt").resolve(text("OLD"));
+  await a;
+  const link = h.link("relative.txt");
+  const b = h.open("new.txt");
+  h.pending.get("read_file:new.txt").resolve(text("NEW"));
+  await b;
+  h.pending.get("open_external_link:undefined").resolve({ action: "view", path: "relative.txt" });
+  await new Promise(setImmediate);
+  const stale = h.pending.get("read_file:relative.txt");
+  if (stale) stale.resolve(text("STALE"));
+  await link;
+  assert.equal(h.read(), "NEW");
+  assert.equal(h.current(), "new.txt");
+});
+
+test("history back during an unfinished new read supersedes that read", async () => {
+  const h = harness();
+  const a = h.open("old.txt");
+  h.pending.get("read_file:old.txt").resolve(text("OLD"));
+  await a;
+  const oldRead = h.pending.get("read_file:old.txt");
+  const b = h.open("new.txt");
+  const back = h.pop("old.txt");
+  const nextRead = h.pending.get("read_file:old.txt");
+  assert.notEqual(nextRead, oldRead);
+  nextRead.resolve(text("OLD AGAIN"));
+  await back;
+  h.pending.get("read_file:new.txt").resolve(text("NEW"));
+  await b;
+  assert.equal(h.read(), "OLD AGAIN");
+  assert.equal(h.current(), "old.txt");
+});
+
+test("failed DOCX conversion does not add history or leave a loaded document", async () => {
+  const h = harness();
+  const a = h.open("old.txt", { pushHistory: true });
+  h.pending.get("read_file:old.txt").resolve(text("OLD"));
+  await a;
+  const b = h.open("broken.docx", { pushHistory: true });
+  h.pending.get("read_file:broken.docx").resolve({ ...text(""), kind: "docx" });
+  await new Promise(setImmediate);
+  h.pending.get("docx").reject(new Error("synthetic conversion failure"));
+  await b;
+  await new Promise(setImmediate);
+  assert.deepEqual(h.historyWrites, ["old.txt"]);
+  assert.match(h.read(), /docx 변환 실패/);
+  assert.equal(h.current(), null);
 });

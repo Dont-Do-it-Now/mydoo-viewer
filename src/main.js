@@ -111,14 +111,33 @@ async function openFile(path, options = {}) {
   const previousFile = currentFile;
   const requestId = ++fileRequestId;
   openingFile = true;
+  hideLinkMenu();
+  viewer.classList.remove("plain");
+  viewer.classList.add("empty");
+  viewer.textContent = "문서를 불러오는 중…";
   try {
     currentFileLabel.textContent = path;
     document.title = `${baseName(path)} — Mydoo Viewer`;
-    const file = await invoke("read_file", { path });
+    let file = await invoke("read_file", { path });
     if (requestId !== fileRequestId) return;
+    // A DOCX is still opening until its asynchronous conversion is ready.
+    if (file.kind === "docx") {
+      try {
+        const bytes = base64ToBytes(file.content);
+        const result = await mammoth.convertToHtml({ arrayBuffer: bytes.buffer });
+        if (requestId !== fileRequestId) return;
+        file = { ...file, kind: "docx-html", content: result.value };
+      } catch (e) {
+        if (requestId !== fileRequestId) return;
+        currentFile = null;
+        currentFileStamp = null;
+        showError(`docx 변환 실패: ${e}`);
+        return;
+      }
+    }
     currentFile = path;
     currentFileStamp = file.stamp;
-    renderFile(file, requestId);
+    renderFile(file);
     updateFileHistory(path, previousFile, options);
   } catch (err) {
     if (requestId !== fileRequestId) return;
@@ -177,13 +196,15 @@ function showToast(message) {
 }
 
 async function openExternalLink(anchor) {
+  if (openingFile || !currentFile || !viewer.contains(anchor)) return;
+  const requestId = fileRequestId;
   const href = anchor.getAttribute("href");
   if (!href || href.startsWith("#")) return;
 
   const localPath = anchor.dataset.localPath;
   if (localPath && isViewerFile(localPath)) {
     await openFile(localPath, { pushHistory: true });
-    highlightInTree(localPath);
+    if (fileRequestId === requestId + 1 && currentFile === localPath) highlightInTree(localPath);
     return;
   }
 
@@ -192,13 +213,15 @@ async function openExternalLink(anchor) {
       target: href,
       basePath: currentFile,
     });
+    // The native response may arrive after another document was selected.
+    if (requestId !== fileRequestId) return;
     // 지원 문서로 확인된 로컬 파일은 외부 앱 대신 뷰어 안에서 연다.
     if (result?.action === "view" && result.path) {
       await openFile(result.path, { pushHistory: true });
-      highlightInTree(result.path);
+      if (fileRequestId === requestId + 1 && currentFile === result.path) highlightInTree(result.path);
     }
   } catch (err) {
-    showToast(`링크를 열 수 없음: ${err}`);
+    if (requestId === fileRequestId) showToast(`링크를 열 수 없음: ${err}`);
   }
 }
 
@@ -305,7 +328,7 @@ function friendlyError(err, path) {
   return `파일을 열 수 없음: ${msg}`;
 }
 
-function renderFile(file, requestId) {
+function renderFile(file) {
   viewer.classList.remove("empty", "plain");
   const { kind, content } = file;
 
@@ -333,15 +356,9 @@ function renderFile(file, requestId) {
     viewer.appendChild(pre);
     return;
   }
-  if (kind === "docx") {
-    const bytes = base64ToBytes(content);
-    mammoth.convertToHtml({ arrayBuffer: bytes.buffer }).then((result) => {
-      if (requestId !== fileRequestId) return;
-      viewer.innerHTML = DOMPurify.sanitize(result.value);
-      normalizeViewerLinks();
-    }).catch((e) => {
-      if (requestId === fileRequestId) showError(`docx 변환 실패: ${e}`);
-    });
+  if (kind === "docx-html") {
+    viewer.innerHTML = DOMPurify.sanitize(content);
+    normalizeViewerLinks();
     return;
   }
   if (kind === "hwpx") {
@@ -649,9 +666,10 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("popstate", async (e) => {
   const path = e.state?.file;
-  if (!path || path === currentFile) return;
+  if (!path || (!openingFile && path === currentFile)) return;
+  const requestId = fileRequestId + 1;
   await openFile(path);
-  highlightInTree(path);
+  if (requestId === fileRequestId && currentFile === path) highlightInTree(path);
 });
 
 // 시작: 더블클릭으로 들어온 파일이 있으면 그 부모를 사이드바에 띄우고 파일 연다 (사이드바 자동 펼침)
