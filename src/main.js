@@ -124,14 +124,17 @@ function markActive(li) {
 
 async function openFile(path, options = {}) {
   const previousFile = currentFile;
+  const refreshingCurrent = options.refreshCurrent === true && path === previousFile;
   const requestId = ++fileRequestId;
   openingFile = true;
   hideLinkMenu();
-  clearOutline();
-  resetDocumentFind();
-  viewer.classList.remove("plain");
-  viewer.classList.add("empty");
-  viewer.textContent = "문서를 불러오는 중…";
+  if (!refreshingCurrent) {
+    clearOutline();
+    resetDocumentFind();
+    viewer.classList.remove("plain");
+    viewer.classList.add("empty");
+    viewer.textContent = "문서를 불러오는 중…";
+  }
   try {
     currentFileLabel.textContent = path;
     document.title = `${baseName(path)} — Mydoo Viewer`;
@@ -152,9 +155,21 @@ async function openFile(path, options = {}) {
         return;
       }
     }
+    // During a same-file refresh, keep the old rendered document readable
+    // until replacement is ready. Capture the reader's latest position, not
+    // the position at the start of a potentially slow read/conversion.
+    const viewport = refreshingCurrent ? { top: viewer.scrollTop, left: viewer.scrollLeft } : null;
+    if (refreshingCurrent) {
+      clearOutline();
+      resetDocumentFind();
+    }
     currentFile = path;
     currentFileStamp = file.stamp;
     renderFile(file);
+    // A fast file switch can finish before the loading placeholder gets a
+    // layout pass, so explicitly reset position for every ordinary open.
+    viewer.scrollTop = viewport?.top ?? 0;
+    viewer.scrollLeft = viewport?.left ?? 0;
     refreshOutline(file.kind);
     findButton.disabled = !["markdown", "html", "text", "docx-html", "hwpx", "hwp"].includes(file.kind);
     updateFileHistory(path, previousFile, options);
@@ -192,7 +207,7 @@ async function reloadFileIfChanged() {
       nextStamp.size !== currentFileStamp.size
     ) {
       const reloadRequestId = fileRequestId + 1;
-      await openFile(currentFile);
+      await openFile(currentFile, { refreshCurrent: true });
       if (reloadRequestId !== fileRequestId || !currentFile) return;
       highlightInTree(currentFile);
       showToast("파일 변경사항이 있어 다시 불러왔습니다.");

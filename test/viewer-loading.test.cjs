@@ -42,7 +42,7 @@ function harness(initialStorage = {}) {
       get textContent() {
         return (this._text || "") + this.children.map(child => child.textContent).join("");
       },
-      set textContent(value) { this._text = value; this.children = []; this.headings = []; },
+      set textContent(value) { this._text = value; this.children = []; this.headings = []; if (!this.deferScrollLayout) this.scrollTop = this.scrollLeft = 0; },
       set innerHTML(value) {
         this.textContent = value;
         // Synthetic fixture headings only; native rendering remains a separate check.
@@ -731,4 +731,63 @@ test("find caps retained matches and escape closes without a native action", asy
   assert.equal(h.node("#find-panel").hidden,true);
   assert.equal(h.highlight(),undefined);
   assert.equal(h.calls.length,calls);
+});
+
+
+test("same-document refresh retains rendered content and the latest reading position until replacement succeeds", async () => {
+  const h = harness();
+  const initial = h.open("fixture.txt", { pushHistory: true });
+  h.pending.get("read_file:fixture.txt").resolve(text("OLD"));
+  await initial;
+  const viewer = h.node("#viewer");
+  viewer.scrollTop = 300;
+  viewer.scrollLeft = 45;
+  const reload = h.reload();
+  h.pending.get("file_stamp:fixture.txt").resolve({ modified_ms: 2, size: 2 });
+  await new Promise(setImmediate);
+  assert.equal(h.read(), "OLD");
+  assert.equal(viewer.scrollTop, 300);
+  // Reader may continue scrolling while a slow local read is pending.
+  viewer.scrollTop = 450;
+  viewer.scrollLeft = 70;
+  h.pending.get("read_file:fixture.txt").resolve({ ...text("UPDATED"), stamp: { modified_ms: 2, size: 2 } });
+  await reload;
+  assert.equal(h.read(), "UPDATED");
+  assert.equal(viewer.scrollTop, 450);
+  assert.equal(viewer.scrollLeft, 70);
+  assert.deepEqual(h.historyWrites, ["fixture.txt"]);
+});
+test("late same-document refresh does not apply its viewport to a new selection", async () => {
+  const h = harness();
+  const original = h.open("fixture.txt");
+  h.pending.get("read_file:fixture.txt").resolve(text("OLD"));
+  await original;
+  h.node("#viewer").scrollTop = 500;
+  const reload = h.reload();
+  h.pending.get("file_stamp:fixture.txt").resolve({ modified_ms: 2, size: 2 });
+  await new Promise(setImmediate);
+  const newer = h.open("new.txt");
+  h.pending.get("read_file:new.txt").resolve(text("NEW"));
+  await newer;
+  h.node("#viewer").scrollTop = 20;
+  h.pending.get("read_file:fixture.txt").resolve({ ...text("LATE"), stamp: { modified_ms: 2, size: 2 } });
+  await reload;
+  assert.equal(h.read(), "NEW");
+  assert.equal(h.node("#viewer").scrollTop, 20);
+});
+
+test("a new document starts at the top even when browser layout has not yet clamped the old scroll", async () => {
+  const h = harness();
+  const initial = h.open("fixture.txt");
+  h.pending.get("read_file:fixture.txt").resolve(text("OLD"));
+  await initial;
+  const viewer = h.node("#viewer");
+  viewer.deferScrollLayout = true;
+  viewer.scrollTop = 420;
+  viewer.scrollLeft = 50;
+  const newer = h.open("new.txt");
+  h.pending.get("read_file:new.txt").resolve(text("NEW"));
+  await newer;
+  assert.equal(viewer.scrollTop, 0);
+  assert.equal(viewer.scrollLeft, 0);
 });
