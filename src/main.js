@@ -126,6 +126,7 @@ async function openFile(path, options = {}) {
   const previousFile = currentFile;
   const refreshingCurrent = options.refreshCurrent === true && path === previousFile;
   const requestId = ++fileRequestId;
+  let replacementStarted = !refreshingCurrent;
   openingFile = true;
   hideLinkMenu();
   if (!refreshingCurrent) {
@@ -136,7 +137,7 @@ async function openFile(path, options = {}) {
     viewer.textContent = "문서를 불러오는 중…";
   }
   try {
-    currentFileLabel.textContent = path;
+    if (!refreshingCurrent) currentFileLabel.textContent = path;
     document.title = `${baseName(path)} — Mydoo Viewer`;
     let file = await invoke("read_file", { path });
     if (requestId !== fileRequestId) return;
@@ -149,6 +150,10 @@ async function openFile(path, options = {}) {
         file = { ...file, kind: "docx-html", content: result.value };
       } catch (e) {
         if (requestId !== fileRequestId) return;
+        if (refreshingCurrent) {
+          markRefreshFailure(path);
+          return false;
+        }
         currentFile = null;
         currentFileStamp = null;
         showError(`docx 변환 실패: ${e}`);
@@ -159,6 +164,7 @@ async function openFile(path, options = {}) {
     // until replacement is ready. Capture the reader's latest position, not
     // the position at the start of a potentially slow read/conversion.
     const viewport = refreshingCurrent ? { top: viewer.scrollTop, left: viewer.scrollLeft } : null;
+    replacementStarted = true;
     if (refreshingCurrent) {
       clearOutline();
       resetDocumentFind();
@@ -166,6 +172,7 @@ async function openFile(path, options = {}) {
     currentFile = path;
     currentFileStamp = file.stamp;
     renderFile(file);
+    currentFileLabel.textContent = path;
     // A fast file switch can finish before the loading placeholder gets a
     // layout pass, so explicitly reset position for every ordinary open.
     viewer.scrollTop = viewport?.top ?? 0;
@@ -173,8 +180,13 @@ async function openFile(path, options = {}) {
     refreshOutline(file.kind);
     findButton.disabled = !["markdown", "html", "text", "docx-html", "hwpx", "hwp"].includes(file.kind);
     updateFileHistory(path, previousFile, options);
+    return true;
   } catch (err) {
     if (requestId !== fileRequestId) return;
+    if (refreshingCurrent && !replacementStarted) {
+      markRefreshFailure(path);
+      return false;
+    }
     currentFile = null;
     currentFileStamp = null;
     showError(friendlyError(err, path));
@@ -207,16 +219,25 @@ async function reloadFileIfChanged() {
       nextStamp.size !== currentFileStamp.size
     ) {
       const reloadRequestId = fileRequestId + 1;
-      await openFile(currentFile, { refreshCurrent: true });
-      if (reloadRequestId !== fileRequestId || !currentFile) return;
+      const success = await openFile(currentFile, { refreshCurrent: true });
+      if (!success || reloadRequestId !== fileRequestId || !currentFile) return;
       highlightInTree(currentFile);
       showToast("파일 변경사항이 있어 다시 불러왔습니다.");
+    } else {
+      currentFileLabel.textContent = currentFile;
     }
   } catch (err) {
-    if (requestId === fileRequestId) showError(friendlyError(err, currentFile));
+    if (requestId === fileRequestId) markRefreshFailure(currentFile);
   } finally {
     checkingReload = false;
   }
+}
+
+function markRefreshFailure(path) {
+  // Keep the last successful document and stamp so the next focus can retry.
+  // A persistent label distinguishes the displayed copy from current disk data.
+  currentFileLabel.textContent = `[이전 내용] ${path}`;
+  showToast("파일 갱신 실패: 이전 내용을 유지합니다.");
 }
 
 function showToast(message) {
@@ -914,7 +935,6 @@ function toggleOutline() {
     return;
   }
   if (outlineButton.disabled) return;
-  const revision = fileRequestId;
   for (const { heading, label, level } of outlineEntries) {
     const item = document.createElement("button");
     item.type = "button";
@@ -923,7 +943,9 @@ function toggleOutline() {
     item.title = label;
     item.style.paddingInlineStart = `${8 + (level - 1) * 12}px`;
     item.addEventListener("click", () => {
-      if (revision !== fileRequestId || outlinePanel.hidden || !viewer.contains(heading)) return;
+      // The heading must belong to the currently displayed document, even
+      // while a same-file refresh is pending or has failed.
+      if (outlinePanel.hidden || !viewer.contains(heading)) return;
       closeOutline(true);
       heading.scrollIntoView({ block: "start", inline: "nearest" });
     });

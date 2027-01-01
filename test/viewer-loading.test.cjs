@@ -791,3 +791,94 @@ test("a new document starts at the top even when browser layout has not yet clam
   assert.equal(viewer.scrollTop, 0);
   assert.equal(viewer.scrollLeft, 0);
 });
+
+test("failed stamp lookup keeps the readable document and marks it stale until a successful check", async () => {
+  const h = harness();
+  const initial = h.open("fixture.txt", { pushHistory: true });
+  h.pending.get("read_file:fixture.txt").resolve(text("OLD"));
+  await initial;
+  h.node("#viewer").scrollTop = 300;
+  const failure = h.reload();
+  h.pending.get("file_stamp:fixture.txt").reject(new Error("synthetic locked file"));
+  await failure;
+  assert.equal(h.read(), "OLD");
+  assert.equal(h.current(), "fixture.txt");
+  assert.equal(h.node("#viewer").scrollTop, 300);
+  assert.equal(h.node("#btn-find").disabled, false);
+  assert.match(h.node("#current-file").textContent, /이전 내용/);
+  assert.match(h.node("#toast").textContent, /실패/);
+  const retry = h.reload();
+  h.pending.get("file_stamp:fixture.txt").resolve({modified_ms:1,size:1});
+  await retry;
+  assert.equal(h.node("#current-file").textContent, "fixture.txt");
+  assert.deepEqual(h.historyWrites, ["fixture.txt"]);
+});
+
+test("failed refresh read retains the previous file and can retry instead of showing false success", async () => {
+  const h = harness();
+  const initial = h.open("fixture.txt", { pushHistory: true });
+  h.pending.get("read_file:fixture.txt").resolve(text("OLD"));
+  await initial;
+  h.node("#viewer").scrollTop = 300;
+  const failure = h.reload();
+  h.pending.get("file_stamp:fixture.txt").resolve({modified_ms:2,size:2});
+  await new Promise(setImmediate);
+  h.pending.get("read_file:fixture.txt").reject(new Error("synthetic locked file"));
+  await failure;
+  assert.equal(h.read(), "OLD");
+  assert.equal(h.current(), "fixture.txt");
+  assert.equal(h.node("#viewer").scrollTop, 300);
+  assert.match(h.node("#current-file").textContent, /이전 내용/);
+  assert.match(h.node("#toast").textContent, /실패/);
+  const retry = h.reload();
+  h.pending.get("file_stamp:fixture.txt").resolve({modified_ms:2,size:2});
+  await new Promise(setImmediate);
+  h.pending.get("read_file:fixture.txt").resolve({...text("NEW"),stamp:{modified_ms:2,size:2}});
+  await retry;
+  assert.equal(h.read(), "NEW");
+  assert.equal(h.node("#current-file").textContent, "fixture.txt");
+  assert.match(h.node("#toast").textContent, /다시 불러왔습니다/);
+  assert.deepEqual(h.historyWrites, ["fixture.txt"]);
+});
+
+test("failed DOCX refresh conversion retains the old outline and document", async () => {
+  const h = harness();
+  const initial = h.open("fixture.docx");
+  h.pending.get("read_file:fixture.docx").resolve({...text(""),kind:"docx"});
+  await new Promise(setImmediate);
+  h.pending.get("docx").resolve({value:"<h1>OLD</h1>"});
+  await initial;
+  h.click("#btn-outline");
+  const entry = h.node("#document-outline").children[0];
+  const heading = h.node("#viewer").headings[0];
+  const failure = h.reload();
+  h.pending.get("file_stamp:fixture.docx").resolve({modified_ms:2,size:2});
+  await new Promise(setImmediate);
+  h.pending.get("read_file:fixture.docx").resolve({...text(""),kind:"docx",stamp:{modified_ms:2,size:2}});
+  await new Promise(setImmediate);
+  h.pending.get("docx").reject(new Error("synthetic incomplete zip"));
+  await failure;
+  assert.equal(h.read(), "<h1>OLD</h1>");
+  assert.equal(h.current(), "fixture.docx");
+  assert.match(h.node("#current-file").textContent, /이전 내용/);
+  entry.click();
+  assert.ok(heading.scrolled);
+});
+
+test("late failed refresh does not mark a newer selected file as stale", async () => {
+  const h = harness();
+  const initial = h.open("old.txt");
+  h.pending.get("read_file:old.txt").resolve(text("OLD"));
+  await initial;
+  const failure = h.reload();
+  h.pending.get("file_stamp:old.txt").resolve({modified_ms:2,size:2});
+  await new Promise(setImmediate);
+  const newer = h.open("new.txt");
+  h.pending.get("read_file:new.txt").resolve(text("NEW"));
+  await newer;
+  h.pending.get("read_file:old.txt").reject(new Error("synthetic obsolete failure"));
+  await failure;
+  assert.equal(h.read(), "NEW");
+  assert.equal(h.node("#current-file").textContent, "new.txt");
+  assert.doesNotMatch(h.node("#toast").textContent, /실패/);
+});
