@@ -24,12 +24,14 @@
       <header id="topbar">
         <button id="btn-toggle-sidebar" class="ghost" title="탐색기 (Ctrl+B)">📁 탐색기</button>
         <div id="current-file" class="current"></div>
+        <button id="btn-outline" class="ghost" type="button" aria-controls="document-outline" aria-expanded="false" title="문서 목차" disabled>목차</button>
         <div class="document-zoom" role="group" aria-label="문서 확대/축소">
           <button id="btn-zoom-out" class="ghost" type="button" aria-label="문서 축소" title="문서 축소 (Ctrl+-)">−</button>
           <button id="btn-zoom-reset" class="ghost" type="button" title="원래 크기 (Ctrl+0)" aria-label="원래 크기, 100%">100%</button>
           <button id="btn-zoom-in" class="ghost" type="button" aria-label="문서 확대" title="문서 확대 (Ctrl++)">+</button>
         </div>
       </header>
+      <nav id="document-outline" aria-label="문서 목차" hidden></nav>
       <article id="viewer" class="markdown-body viewer empty">
         <div class="welcome">
           <h1>Mydoo Viewer</h1>

@@ -10,6 +10,9 @@ const toast = $("#toast");
 const linkMenu = $("#link-menu");
 const linkMenuOpen = $("#link-menu-open");
 const linkMenuCopy = $("#link-menu-copy");
+const outlineButton = $("#btn-outline");
+const outlinePanel = $("#document-outline");
+let outlineEntries = [];
 
 let currentDir = null;
 let directoryRequestId = 0;
@@ -112,6 +115,7 @@ async function openFile(path, options = {}) {
   const requestId = ++fileRequestId;
   openingFile = true;
   hideLinkMenu();
+  clearOutline();
   viewer.classList.remove("plain");
   viewer.classList.add("empty");
   viewer.textContent = "문서를 불러오는 중…";
@@ -138,6 +142,7 @@ async function openFile(path, options = {}) {
     currentFile = path;
     currentFileStamp = file.stamp;
     renderFile(file);
+    refreshOutline();
     updateFileHistory(path, previousFile, options);
   } catch (err) {
     if (requestId !== fileRequestId) return;
@@ -444,6 +449,7 @@ function baseName(p) {
 }
 
 function showError(msg) {
+  clearOutline();
   viewer.classList.remove("empty", "plain");
   viewer.innerHTML = `<div class="error">${escapeHtml(msg)}</div>`;
 }
@@ -643,6 +649,65 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key.toLowerCase() === "b") {
     e.preventDefault();
     $("#btn-toggle-sidebar").click();
+  }
+});
+
+// Build a local document outline from the sanitized, displayed headings.
+function closeOutline(restoreFocus = false) {
+  outlinePanel.hidden = true;
+  outlinePanel.textContent = "";
+  outlineButton.setAttribute("aria-expanded", "false");
+  if (restoreFocus && !outlineButton.disabled) outlineButton.focus();
+}
+
+function clearOutline() {
+  outlineEntries = [];
+  outlineButton.disabled = true;
+  closeOutline();
+}
+
+function refreshOutline() {
+  clearOutline();
+  for (const heading of viewer.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+    const label = heading.textContent.trim().replace(/\s+/g, " ");
+    if (!label) continue;
+    outlineEntries.push({ heading, label, level: Number(heading.tagName.slice(1)) });
+  }
+  outlineButton.disabled = outlineEntries.length === 0;
+}
+
+function toggleOutline() {
+  if (!outlinePanel.hidden) {
+    closeOutline(true);
+    return;
+  }
+  if (outlineButton.disabled) return;
+  const revision = fileRequestId;
+  for (const { heading, label, level } of outlineEntries) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "outline-entry";
+    item.textContent = label;
+    item.title = label;
+    item.style.paddingInlineStart = `${8 + (level - 1) * 12}px`;
+    item.addEventListener("click", () => {
+      if (revision !== fileRequestId || outlinePanel.hidden || !viewer.contains(heading)) return;
+      closeOutline(true);
+      heading.scrollIntoView({ block: "start", inline: "nearest" });
+    });
+    outlinePanel.appendChild(item);
+  }
+  outlinePanel.hidden = false;
+  outlineButton.setAttribute("aria-expanded", "true");
+  outlinePanel.children[0]?.focus();
+}
+
+clearOutline();
+outlineButton.addEventListener("click", toggleOutline);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !outlinePanel.hidden) {
+    e.preventDefault();
+    closeOutline(true);
   }
 });
 

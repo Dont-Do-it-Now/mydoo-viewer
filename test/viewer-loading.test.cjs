@@ -15,11 +15,34 @@ function harness(initialStorage = {}) {
   const windowHandlers = new Map();
   const pending = new Map();
   const nodes = new Map();
-  function element() {
-    return { dataset: {}, style: { zoom: "" }, disabled: false, classList: { add() {}, remove() {}, contains() { return false; } },
-      addEventListener(type, handler) { this[type] = handler; }, querySelectorAll() { return []; }, contains() { return true; },
-      set innerHTML(value) { this.textContent = value; },
-      appendChild(child) { this.textContent = child.textContent; } };
+  function element(tagName = "") {
+    return {
+      tagName: tagName.toUpperCase(), dataset: {}, style: { zoom: "" },
+      disabled: false, hidden: false, children: [], headings: [], attributes: {},
+      classList: { add() {}, remove() {}, contains() { return false; } },
+      addEventListener(type, handler) { this[type] = handler; },
+      querySelectorAll(selector) {
+        return selector === "h1,h2,h3,h4,h5,h6" ? this.headings : [];
+      },
+      contains(item) { return this.headings.includes(item) || !item?.tagName; },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      focus() { this.focused = true; },
+      scrollIntoView(options) { this.scrolled = options; },
+      get textContent() {
+        return (this._text || "") + this.children.map(child => child.textContent).join("");
+      },
+      set textContent(value) { this._text = value; this.children = []; this.headings = []; },
+      set innerHTML(value) {
+        this.textContent = value;
+        // Synthetic fixture headings only; native rendering remains a separate check.
+        for (const match of value.matchAll(/<h([1-6])>([^<]*)<\/h\1>/gi)) {
+          const heading = element("h" + match[1]);
+          heading.textContent = match[2];
+          this.headings.push(heading);
+        }
+      },
+      appendChild(child) { this.children.push(child); }
+    };
   }
   const document = {
     querySelector(key) { if (!nodes.has(key)) nodes.set(key, element()); return nodes.get(key); },
@@ -350,4 +373,93 @@ test("failed DOCX conversion does not add history or leave a loaded document", a
   assert.deepEqual(h.historyWrites, ["old.txt"]);
   assert.match(h.read(), /docx 변환 실패/);
   assert.equal(h.current(), null);
+});
+
+
+const html = content => ({ ...text(content), kind: "html" });
+test("document outline lists real nonempty headings in order and navigates duplicate labels independently", async () => {
+  const h = harness();
+  const button = h.node("#btn-outline");
+  assert.equal(button.disabled, true);
+  const open = h.open("test.html");
+  h.pending.get("read_file:test.html").resolve(html(
+    "<h1>Start</h1><h2>Repeated</h2><h3> </h3><h2>Repeated</h2>"
+  ));
+  await open;
+  assert.equal(button.disabled, false);
+  const panel = h.node("#document-outline");
+  assert.equal(panel.hidden, true);
+  h.click("#btn-outline");
+  assert.equal(panel.hidden, false);
+  assert.equal(button.attributes["aria-expanded"], "true");
+  assert.deepEqual(panel.children.map(item => item.textContent), ["Start", "Repeated", "Repeated"]);
+  assert.notEqual(panel.children[0].style.paddingInlineStart, panel.children[1].style.paddingInlineStart);
+  const headings = h.node("#viewer").headings;
+  panel.children[2].click();
+  assert.equal(headings[3].scrolled.block, "start");
+  assert.equal(headings[1].scrolled, undefined);
+  assert.equal(panel.hidden, true);
+  assert.equal(button.attributes["aria-expanded"], "false");
+});
+
+test("document changes and errors discard old outline callbacks and headings", async () => {
+  const h = harness();
+  const a = h.open("a.html");
+  h.pending.get("read_file:a.html").resolve(html("<h1>Old</h1>"));
+  await a;
+  h.click("#btn-outline");
+  const panel = h.node("#document-outline");
+  const oldButton = panel.children[0];
+  const oldHeading = h.node("#viewer").headings[0];
+  const b = h.open("b.txt");
+  assert.equal(panel.hidden, true);
+  assert.equal(h.node("#btn-outline").disabled, true);
+  assert.equal(panel.children.length, 0);
+  oldButton.click();
+  assert.equal(oldHeading.scrolled, undefined);
+  h.pending.get("read_file:b.txt").resolve(text("No headings"));
+  await b;
+  assert.equal(h.node("#btn-outline").disabled, true);
+  const c = h.open("c.html");
+  h.pending.get("read_file:c.html").resolve(html("<h1>New</h1>"));
+  await c;
+  h.click("#btn-outline");
+  assert.deepEqual(panel.children.map(item => item.textContent), ["New"]);
+  const d = h.open("broken.html");
+  h.pending.get("read_file:broken.html").reject(new Error("synthetic"));
+  await d;
+  assert.equal(h.node("#btn-outline").disabled, true);
+  assert.equal(panel.children.length, 0);
+});
+
+test("outline Escape closes the panel and returns focus without native access", async () => {
+  const h = harness();
+  const a = h.open("test.html");
+  h.pending.get("read_file:test.html").resolve(html("<h1>Heading</h1>"));
+  await a;
+  const pendingCount = h.pending.size;
+  h.click("#btn-outline");
+  assert.equal(h.node("#document-outline").hidden, false);
+  h.key("Escape", { ctrlKey: false });
+  assert.equal(h.node("#document-outline").hidden, true);
+  assert.equal(h.node("#btn-outline").focused, true);
+  assert.equal(h.pending.size, pendingCount);
+});
+
+test("late HTML load cannot replace the current document outline", async () => {
+  const h = harness();
+  const old = h.open("old.html");
+  const recent = h.open("recent.html");
+  h.pending.get("read_file:recent.html").resolve(html("<h2>Current</h2>"));
+  await recent;
+  h.pending.get("read_file:old.html").resolve(html("<h1>Stale</h1>"));
+  await old;
+  h.click("#btn-outline");
+  assert.deepEqual(h.node("#document-outline").children.map(item => item.textContent), ["Current"]);
+});
+
+test("outline controls exist outside the document viewer and start disabled and hidden", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/index.html"), "utf8");
+  assert.match(page, /<button id="btn-outline"[^>]*aria-controls="document-outline"[^>]*aria-expanded="false"[^>]*disabled/);
+  assert.match(page, /<nav id="document-outline"[^>]*hidden><\/nav>\s*<article id="viewer"/);
 });

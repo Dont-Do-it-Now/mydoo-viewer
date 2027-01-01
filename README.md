@@ -73,6 +73,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - Automatic system dark / light theme, with a manual toggle (persisted via `localStorage`).
 - Windows file associations — installed extensions open directly via double-click.
 - Keyboard shortcut: `Ctrl + B` to toggle the sidebar.
+- Document outline: select a heading to jump directly to that section; available for rendered documents with headings, with no index or network requests.
 - Document-only zoom (50–200%), with toolbar controls and `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` shortcuts. The zoom is remembered across sessions; the sidebar and toolbar stay their normal size.
 
 - 사이드바 파일 탐색기 — 문서 파일(`.md / .html / .txt / .docx / .hwp / .hwpx`)만 노출됩니다. 우측 가장자리를 드래그해 폭을 조절할 수 있습니다.
@@ -81,10 +82,15 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - 시스템 다크/라이트 테마 자동 + 수동 토글(상태는 `localStorage`에 저장됩니다).
 - 윈도우 파일 연결 — 설치 시 위 확장자들은 더블클릭으로 바로 열립니다.
 - 단축키: `Ctrl + B` — 사이드바 토글.
+- 문서 목차: 본문에 제목이 있는 경우 상단 목차를 열고 원하는 항목을 선택하면 해당 위치로 이동합니다. 별도 색인이나 네트워크 요청 없이 동작합니다.
 - 문서 본문 확대/축소(50–200%): 상단 버튼 또는 `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`. 설정은 저장되며 탐색기와 도구 모음 크기는 유지됩니다.
 - 문서 전환 중 로딩 상태를 표시하며, DOCX 변환이 완료된 뒤 탐색 기록을 갱신합니다. 늦게 도착한 링크 응답은 이미 선택한 새 문서를 덮어쓰지 않습니다.
 
 ---
+
+## Outline design reference
+
+[Mozilla PDF.js document outline](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_outline_viewer.js) (Apache-2.0) demonstrates direct section navigation. Mydoo independently builds a document-specific outline from its already-sanitized heading elements; no PDF.js code or dependencies are included. The outline is cleared on file changes/errors, duplicate heading names remain distinct, and plain text has no generated heading guesses.
 
 ## Build from source · 직접 빌드
 
