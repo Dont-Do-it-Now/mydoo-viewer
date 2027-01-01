@@ -929,12 +929,27 @@ function refreshOutline(kind) {
   outlineButton.disabled = outlineEntries.length === 0;
 }
 
+// Identify the reading location before the outline changes the viewer's
+// layout. Choose the nearest heading at/above the top of the document pane.
+function currentOutlineHeading() {
+  const top = viewer.getBoundingClientRect().top + 16;
+  let first = null, current = null;
+  for (const { heading } of outlineEntries) {
+    if (!heading.getClientRects().length || getComputedStyle(heading).visibility !== "visible") continue;
+    if (!first) first = heading;
+    if (heading.getBoundingClientRect().top <= top) current = heading;
+  }
+  return current || first;
+}
+
 function toggleOutline() {
   if (!outlinePanel.hidden) {
     closeOutline(true);
     return;
   }
   if (outlineButton.disabled) return;
+  const currentHeading = currentOutlineHeading();
+  let currentItem = null;
   for (const { heading, label, level } of outlineEntries) {
     const item = document.createElement("button");
     item.type = "button";
@@ -942,6 +957,10 @@ function toggleOutline() {
     item.textContent = label;
     item.title = label;
     item.style.paddingInlineStart = `${8 + (level - 1) * 12}px`;
+    if (heading === currentHeading) {
+      item.setAttribute("aria-current", "location");
+      currentItem = item;
+    }
     item.addEventListener("click", () => {
       // The heading must belong to the currently displayed document, even
       // while a same-file refresh is pending or has failed.
@@ -953,7 +972,7 @@ function toggleOutline() {
   }
   outlinePanel.hidden = false;
   outlineButton.setAttribute("aria-expanded", "true");
-  outlinePanel.children[0]?.focus();
+  (currentItem || outlinePanel.children[0])?.focus();
 }
 
 clearOutline();

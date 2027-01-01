@@ -882,3 +882,23 @@ test("late failed refresh does not mark a newer selected file as stale", async (
   assert.equal(h.node("#current-file").textContent, "new.txt");
   assert.doesNotMatch(h.node("#toast").textContent, /실패/);
 });
+
+test("opening outline identifies and focuses the current reading heading rather than the first", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>First</h1><h2>Current</h2><h2>Next</h2>"));
+  await opened;
+  const headings = h.node("#viewer").headings;
+  for (const [heading, top] of headings.map((heading, i) => [heading, [-800, -20, 500][i]])) {
+    heading.getBoundingClientRect = () => ({top});
+  }
+  h.node("#viewer").scrollTop = 800;
+  h.click("#btn-outline");
+  const items = h.node("#document-outline").children;
+  assert.equal(items[1].attributes["aria-current"], "location");
+  assert.equal(items[1].focused, true);
+  assert.equal(items[0].attributes["aria-current"], undefined);
+  assert.equal(items[2].attributes["aria-current"], undefined);
+  assert.equal(h.node("#viewer").scrollTop, 800);
+  assert.equal(headings[1].scrolled, undefined);
+});
