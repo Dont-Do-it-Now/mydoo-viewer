@@ -24,6 +24,11 @@
       <header id="topbar">
         <button id="btn-toggle-sidebar" class="ghost" title="탐색기 (Ctrl+B)">📁 탐색기</button>
         <div id="current-file" class="current"></div>
+        <div class="document-zoom" role="group" aria-label="문서 확대/축소">
+          <button id="btn-zoom-out" class="ghost" type="button" aria-label="문서 축소" title="문서 축소 (Ctrl+-)">−</button>
+          <button id="btn-zoom-reset" class="ghost" type="button" title="원래 크기 (Ctrl+0)" aria-label="원래 크기, 100%">100%</button>
+          <button id="btn-zoom-in" class="ghost" type="button" aria-label="문서 확대" title="문서 확대 (Ctrl++)">+</button>
+        </div>
       </header>
       <article id="viewer" class="markdown-body viewer empty">
         <div class="welcome">

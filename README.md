@@ -73,6 +73,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - Automatic system dark / light theme, with a manual toggle (persisted via `localStorage`).
 - Windows file associations — installed extensions open directly via double-click.
 - Keyboard shortcut: `Ctrl + B` to toggle the sidebar.
+- Document-only zoom (50–200%), with toolbar controls and `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` shortcuts. The zoom is remembered across sessions; the sidebar and toolbar stay their normal size.
 
 - 사이드바 파일 탐색기 — 문서 파일(`.md / .html / .txt / .docx / .hwp / .hwpx`)만 노출됩니다. 우측 가장자리를 드래그해 폭을 조절할 수 있습니다.
 - 마크다운·HTML을 GitHub 스타일로 렌더링합니다.
@@ -80,6 +81,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - 시스템 다크/라이트 테마 자동 + 수동 토글(상태는 `localStorage`에 저장됩니다).
 - 윈도우 파일 연결 — 설치 시 위 확장자들은 더블클릭으로 바로 열립니다.
 - 단축키: `Ctrl + B` — 사이드바 토글.
+- 문서 본문 확대/축소(50–200%): 상단 버튼 또는 `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`. 설정은 저장되며 탐색기와 도구 모음 크기는 유지됩니다.
 
 ---
 

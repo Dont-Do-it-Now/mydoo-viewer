@@ -577,11 +577,53 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") hideLinkMenu();
 });
 
+// 문서 확대/축소: 탐색기와 도구 모음 크기는 유지한다.
+const MIN_ZOOM = 50;
+const MAX_ZOOM = 200;
+const ZOOM_STEP = 10;
+let documentZoom = 100;
+function applyDocumentZoom(value, persist = true) {
+  documentZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+  viewer.style.zoom = String(documentZoom / 100);
+  const reset = $("#btn-zoom-reset");
+  reset.textContent = `${documentZoom}%`;
+  reset.ariaLabel = `현재 문서 크기 ${documentZoom}%, 원래 크기로 재설정`;
+  $("#btn-zoom-out").disabled = documentZoom === MIN_ZOOM;
+  $("#btn-zoom-in").disabled = documentZoom === MAX_ZOOM;
+  if (persist) {
+    try { localStorage.setItem("document-zoom", String(documentZoom)); }
+    catch { /* 저장 불가 시에도 현재 확대/축소는 유지한다. */ }
+  }
+}
+function restoreDocumentZoom() {
+  let saved = 100;
+  try {
+    const value = Number(localStorage.getItem("document-zoom"));
+    if (Number.isInteger(value) && value >= MIN_ZOOM && value <= MAX_ZOOM && value % ZOOM_STEP === 0) {
+      saved = value;
+    }
+  } catch { /* 초기화 기본값 유지 */ }
+  applyDocumentZoom(saved, false);
+}
+restoreDocumentZoom();
+$("#btn-zoom-out").addEventListener("click", () => applyDocumentZoom(documentZoom - ZOOM_STEP));
+$("#btn-zoom-in").addEventListener("click", () => applyDocumentZoom(documentZoom + ZOOM_STEP));
+$("#btn-zoom-reset").addEventListener("click", () => applyDocumentZoom(100));
+
 // 키바인딩
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   if (!ctrl) return;
-  if (e.key.toLowerCase() === "b") {
+  if (!e.altKey && (e.key === "+" || e.key === "=")) {
+    e.preventDefault();
+    applyDocumentZoom(documentZoom + ZOOM_STEP);
+  } else if (!e.altKey && e.key === "-") {
+    e.preventDefault();
+    applyDocumentZoom(documentZoom - ZOOM_STEP);
+  } else if (!e.altKey && e.key === "0") {
+    e.preventDefault();
+    applyDocumentZoom(100);
+  } else if (e.key.toLowerCase() === "b") {
     e.preventDefault();
     $("#btn-toggle-sidebar").click();
   }

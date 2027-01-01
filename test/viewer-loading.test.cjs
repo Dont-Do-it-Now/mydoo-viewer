@@ -8,18 +8,23 @@ const source = process.env.MYDOO_TEST_SOURCE
   ? process.env.MYDOO_TEST_SOURCE
   : fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
 
-function harness() {
+function harness(initialStorage = {}) {
+  const saved = new Map(Object.entries(initialStorage));
+  const documentHandlers = new Map();
   const pending = new Map();
   const nodes = new Map();
   function element() {
-    return { dataset: {}, classList: { add() {}, remove() {}, contains() { return false; } },
+    return { dataset: {}, style: { zoom: "" }, disabled: false, classList: { add() {}, remove() {}, contains() { return false; } },
       addEventListener(type, handler) { this[type] = handler; }, querySelectorAll() { return []; },
       set innerHTML(value) { this.textContent = value; },
       appendChild(child) { this.textContent = child.textContent; } };
   }
   const document = {
     querySelector(key) { if (!nodes.has(key)) nodes.set(key, element()); return nodes.get(key); },
-    createElement: element, addEventListener() {}, body: element()
+    createElement: element, addEventListener(type, handler) {
+      if (!documentHandlers.has(type)) documentHandlers.set(type, []);
+      documentHandlers.get(type).push(handler);
+    }, body: element()
   };
   const context = vm.createContext({
     document, window: {
@@ -30,7 +35,8 @@ function harness() {
       addEventListener() {}, matchMedia() { return { matches: false }; }
     },
     marked: { setOptions() {} },
-    localStorage: { getItem() { return null; } },
+    localStorage: { getItem(key) { return saved.get(key) ?? null; },
+      setItem(key, value) { saved.set(key, value); } },
     history: { state: null, replaceState() {}, pushState() {} },
     Uint8Array, atob,
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
@@ -45,7 +51,15 @@ function harness() {
     drives: () => vm.runInContext("loadDrives()", context),
     currentDir: () => vm.runInContext("currentDir", context),
     sidebarPath: () => document.querySelector("#sidebar-path").textContent,
-    click: id => document.querySelector(id).click() };
+    click: id => document.querySelector(id).click(),
+    node: id => document.querySelector(id),
+    saved,
+    key(key, options = {}) {
+      const event = { key, ctrlKey: true, defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; }, ...options };
+      for (const handler of documentHandlers.get("keydown") ?? []) handler(event);
+      return event.defaultPrevented;
+    } };
 }
 const text = content => ({ kind: "text", content, stamp: { modified_ms: 1, size: 1 } });
 test("late reads cannot overwrite the more recently selected document", async () => {
@@ -195,4 +209,57 @@ test("late drive failure is ignored after a successful folder selection", async 
   await a;
   assert.equal(h.read(), "B");
   assert.equal(h.currentDir(), "new");
+});
+
+test("zoom buttons change only the document, update status and save the level", async () => {
+  const h = harness();
+  assert.equal(h.node("#btn-zoom-reset").textContent, "100%");
+  h.click("#btn-zoom-in");
+  assert.equal(h.node("#viewer").style.zoom, "1.1");
+  assert.equal(h.node("#btn-zoom-reset").textContent, "110%");
+  assert.equal(h.saved.get("document-zoom"), "110");
+  assert.equal(h.node("#sidebar").style.zoom, "");
+  const a = h.open("a.txt");
+  h.pending.get("read_file:a.txt").resolve(text("A"));
+  await a;
+  assert.equal(h.node("#viewer").style.zoom, "1.1");
+  h.click("#btn-zoom-out");
+  assert.equal(h.node("#viewer").style.zoom, "1");
+});
+test("document zoom restores valid settings and bounds repeated keyboard/button actions", () => {
+  const h = harness({ "document-zoom": "190" });
+  assert.equal(h.node("#viewer").style.zoom, "1.9");
+  assert.equal(h.key("+"), true);
+  assert.equal(h.node("#viewer").style.zoom, "2");
+  assert.equal(h.node("#btn-zoom-in").disabled, true);
+  h.click("#btn-zoom-in");
+  assert.equal(h.saved.get("document-zoom"), "200");
+  for (let i = 0; i < 25; i++) assert.equal(h.key("-"), true);
+  assert.equal(h.node("#viewer").style.zoom, "0.5");
+  assert.equal(h.node("#btn-zoom-out").disabled, true);
+  assert.equal(h.key("0"), true);
+  assert.equal(h.node("#viewer").style.zoom, "1");
+  assert.equal(h.node("#btn-zoom-in").disabled, false);
+  assert.equal(h.node("#btn-zoom-out").disabled, false);
+});
+test("invalid persisted values fall back safely and the reset control restores 100%", () => {
+  for (const invalid of ["0", "210", "NaN", "125", "100foo", "Infinity", ""]) {
+    const h = harness({ "document-zoom": invalid });
+    assert.equal(h.node("#btn-zoom-reset").textContent, "100%");
+    assert.equal(h.node("#viewer").style.zoom, "1");
+  }
+  const h = harness({ "document-zoom": "80" });
+  h.click("#btn-zoom-reset");
+  assert.equal(h.saved.get("document-zoom"), "100");
+  assert.equal(h.node("#viewer").style.zoom, "1");
+});
+test("zoom ignores unmodified and unrelated shortcuts but handles Ctrl equals and Meta minus", () => {
+  const h = harness();
+  assert.equal(h.key("+", { ctrlKey: false }), false);
+  assert.equal(h.key("0", { altKey: true }), false);
+  assert.equal(h.key("f"), false);
+  assert.equal(h.key("="), true);
+  assert.equal(h.node("#viewer").style.zoom, "1.1");
+  assert.equal(h.key("-", { ctrlKey: false, metaKey: true }), true);
+  assert.equal(h.node("#viewer").style.zoom, "1");
 });
