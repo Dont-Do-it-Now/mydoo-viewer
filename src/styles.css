@@ -457,3 +457,15 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 #viewer::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.55);
 }
+
+
+#find-panel {
+  flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border);
+  background: var(--sidebar-bg);
+}
+#find-panel[hidden] { display: none; }
+#find-query { flex: 1 1 130px; min-width: 0; padding: 5px 8px; font: inherit;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+#find-status { color: var(--muted); font-size: 12px; min-width: 5em; }
+::highlight(mydoo-find) { background-color: #f8c348; color: #151515; }

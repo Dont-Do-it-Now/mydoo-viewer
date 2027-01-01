@@ -75,6 +75,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - Keyboard shortcut: `Ctrl + B` to toggle the sidebar.
 - Document links go through the native local-file validator; embedded routing attributes cannot bypass UNC or extension checks. Bare website/email links remain external, and validated local document links can jump to a heading fragment.
 - Document text selection, scrolling, and link interaction stay enabled except during sidebar resizing. In-document HTML anchors and common Markdown heading fragments (including duplicate headings) jump locally without opening another document.
+- Find in document (Ctrl+F): literal local text search, including inline formatting within a text block, with previous/next (Enter/Shift+Enter), current match highlight, count up to 1000, and Escape to close. Separate blocks and hidden content are not combined; rendered diagrams are excluded.
 - Document outline: select a heading to jump directly to that section; available for rendered documents with headings, with no index or network requests.
 - Document-only zoom (50–200%), with toolbar controls and `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` shortcuts. The zoom is remembered across sessions; the sidebar and toolbar stay their normal size.
 
@@ -86,6 +87,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - 단축키: `Ctrl + B` — 사이드바 토글.
 - 문서 링크는 네이티브 로컬 파일 검증을 거칩니다. 문서의 임의 데이터 속성으로 UNC/확장자 제한을 우회하지 않으며, 웹·메일 링크와 다른 문서의 제목 링크를 올바르게 구분합니다.
 - 본문 선택·스크롤·링크 클릭은 탐색기 폭 조절 중에만 잠깐 제한됩니다. HTML 내부 앵커 및 일반적인 Markdown 제목 링크(중복 제목 포함)는 다른 문서를 열지 않고 해당 위치로 이동합니다.
+- 문서 찾기(Ctrl+F): 현재 본문의 글자 그대로 검색, 인라인 서식이 포함된 같은 블록의 문장 검색, 이전/다음(Shift+Enter/Enter), 현재 일치 부분 강조, 최대 1000개 표시, Escape 닫기. 숨겨진 내용이나 다른 문단은 합쳐 검색하지 않습니다.
 - 문서 목차: 본문에 제목이 있는 경우 상단 목차를 열고 원하는 항목을 선택하면 해당 위치로 이동합니다. 별도 색인이나 네트워크 요청 없이 동작합니다.
 - 문서 본문 확대/축소(50–200%): 상단 버튼 또는 `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`. 설정은 저장되며 탐색기와 도구 모음 크기는 유지됩니다.
 - 문서 전환 중 로딩 상태를 표시하며, DOCX 변환이 완료된 뒤 탐색 기록을 갱신합니다. 늦게 도착한 링크 응답은 이미 선택한 새 문서를 덮어쓰지 않습니다.
@@ -140,3 +142,5 @@ MIT — see [LICENSE](LICENSE).
 
 Questions, feedback, feature requests: **young@mydoo.ai**
 문의·피드백·기능 요청: **young@mydoo.ai**
+
+Find UX reference: [Mozilla PDF.js find bar](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_find_bar.js) and [find controller](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_find_controller.js) (Apache-2.0). Mydoo independently searches its rendered, sanitized DOM without copying PDF.js code or dependencies.

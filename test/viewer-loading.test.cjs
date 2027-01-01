@@ -12,6 +12,7 @@ function harness(initialStorage = {}) {
   const saved = new Map(Object.entries(initialStorage));
   const historyWrites = [];
   const calls = [];
+  const highlights = new Map();
   const documentHandlers = new Map();
   const windowHandlers = new Map();
   const pending = new Map();
@@ -33,6 +34,10 @@ function harness(initialStorage = {}) {
       getAttribute(name) { return this.attributes[name] ?? null; },
       hasAttribute(name) { return Object.hasOwn(this.attributes, name); },
       focus() { this.focused = true; },
+      select() {},
+      getBoundingClientRect() { return {top:0,bottom:600,left:0,right:800}; },
+      getClientRects() { return [{}]; },
+      scrollBy(options) { this.lastScroll = options; },
       scrollIntoView(options) { this.scrolled = options; },
       get textContent() {
         return (this._text || "") + this.children.map(child => child.textContent).join("");
@@ -52,7 +57,14 @@ function harness(initialStorage = {}) {
   }
   const document = {
     querySelector(key) { if (!nodes.has(key)) nodes.set(key, element()); return nodes.get(key); },
-    createElement: element, addEventListener(type, handler) {
+    createElement: element,
+    createTreeWalker(root) { let index=0; return {nextNode:()=>root.searchNodes?.[index++] || null}; },
+    createRange() { return {
+      setStart(node, offset) { this.startContainer=node; this.startOffset=offset; },
+      setEnd(node, offset) { this.endContainer=node; this.endOffset=offset; },
+      getBoundingClientRect() { return {top:700,bottom:720,left:0,right:100}; },
+    }; },
+    addEventListener(type, handler) {
       if (!documentHandlers.has(type)) documentHandlers.set(type, []);
       documentHandlers.get(type).push(handler);
     }, body: element()
@@ -71,6 +83,9 @@ function harness(initialStorage = {}) {
       setItem(key, value) { saved.set(key, value); } },
     history: { state: null, replaceState(value) { this.state = value; historyWrites.push(value.file); }, pushState(value) { this.state = value; historyWrites.push(value.file); } },
     Uint8Array, atob, setTimeout() {}, clearTimeout() {},
+    NodeFilter:{SHOW_TEXT:4,SHOW_ELEMENT:1},
+    CSS:{highlights}, Highlight:class { constructor(range){this.range=range;} },
+    getComputedStyle:()=>({visibility:"visible"}),
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
     DOMPurify: { sanitize(value) { return value; } },
   });
@@ -87,6 +102,22 @@ function harness(initialStorage = {}) {
       return anchor;
     },
     calls,
+    textGroups(groups) {
+      const nodes=[];
+      for(const group of groups){
+        const block=element("p");
+        for(const value of group){
+          if(value===null){nodes.push({nodeType:1,tagName:"BR"});continue;}
+          const text=typeof value==="string"?value:value.text;
+          const parent=element("span");
+          parent.closest=selector=>selector.includes("[hidden]")?(value.hidden?parent:null):block;
+          nodes.push({nodeType:3,data:text,parentElement:parent});
+        }
+      }
+      document.querySelector("#viewer").searchNodes=nodes;
+      return nodes;
+    },
+    highlight:()=>highlights.get("mydoo-find")?.range,
     historyWrites,
     pop: file => windowHandlers.get("popstate")({ state: { file } }),
     current: () => vm.runInContext("currentFile", context),
@@ -629,4 +660,75 @@ test("validated local document link applies its heading fragment after rendering
   const heading = h.node("#viewer").headings[0];
   assert.equal(heading.scrolled.block, "start");
   assert.equal(heading.focused, true);
+});
+
+test("Ctrl+F searches literal text across inline nodes and navigates matches without altering markup", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes=h.textGroups([["Find ", "한글+"],["find 한글+"]]);
+  assert.equal(h.key("f"),true);
+  assert.equal(h.node("#find-panel").hidden,false);
+  h.node("#find-query").value="FIND 한글+";
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 2");
+  assert.equal(h.highlight().startContainer,nodes[0]);
+  assert.equal(h.highlight().endContainer,nodes[1]);
+  h.click("#find-next");
+  assert.equal(h.node("#find-status").textContent,"2 / 2");
+  h.click("#find-next");
+  assert.equal(h.node("#find-status").textContent,"1 / 2");
+  h.click("#find-prev");
+  assert.equal(h.node("#find-status").textContent,"2 / 2");
+  h.node("#find-query").keydown({key:"Enter",shiftKey:false,preventDefault(){}});
+  assert.equal(h.node("#find-status").textContent,"1 / 2");
+  h.node("#find-query").keydown({key:"Enter",shiftKey:true,preventDefault(){}});
+  assert.equal(h.node("#find-status").textContent,"2 / 2");
+  assert.equal(nodes[0].data,"Find ");
+});
+
+test("find ignores hidden text and does not join separate blocks or line breaks", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  h.textGroups([["foo"],["bar"],["foo",null,"bar"],[{text:"foobar",hidden:true}]]);
+  h.key("f");
+  h.node("#find-query").value="foobar";
+  h.node("#find-query").input();
+  assert.match(h.node("#find-status").textContent,/없음/);
+  assert.equal(h.highlight(),undefined);
+  assert.equal(h.node("#find-next").disabled,true);
+});
+
+test("opening a new document clears old find results and closes the toolbar", async () => {
+  const h=harness();
+  const a=h.open("a.txt");
+  h.pending.get("read_file:a.txt").resolve(text("old"));
+  await a;h.textGroups([["old"]]);h.key("f");
+  h.node("#find-query").value="old";h.node("#find-query").input();
+  assert.ok(h.highlight());
+  const b=h.open("b.txt");
+  assert.equal(h.node("#find-panel").hidden,true);
+  assert.equal(h.highlight(),undefined);
+  assert.equal(h.node("#find-query").value,"");
+  h.pending.get("read_file:b.txt").resolve(text("new"));
+  await b;
+  assert.equal(h.node("#btn-find").disabled,false);
+});
+
+test("find caps retained matches and escape closes without a native action", async () => {
+  const h=harness();
+  const opened=h.open("fixture.txt");
+  h.pending.get("read_file:fixture.txt").resolve(text("fixture"));
+  await opened;
+  h.textGroups([["a ".repeat(1005)]]);
+  const calls=h.calls.length;
+  h.key("f");h.node("#find-query").value="a";h.node("#find-query").input();
+  assert.match(h.node("#find-status").textContent,/1000\+/);
+  h.key("Escape",{ctrlKey:false});
+  assert.equal(h.node("#find-panel").hidden,true);
+  assert.equal(h.highlight(),undefined);
+  assert.equal(h.calls.length,calls);
 });

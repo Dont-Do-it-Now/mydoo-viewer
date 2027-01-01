@@ -12,6 +12,17 @@ const linkMenuOpen = $("#link-menu-open");
 const linkMenuCopy = $("#link-menu-copy");
 const outlineButton = $("#btn-outline");
 const outlinePanel = $("#document-outline");
+const findButton = $("#btn-find");
+const findPanel = $("#find-panel");
+const findInput = $("#find-query");
+const findStatus = $("#find-status");
+const findPrev = $("#find-prev");
+const findNext = $("#find-next");
+const FIND_LIMIT = 1000;
+let findMatches = [];
+let findIndex = -1;
+let findCapped = false;
+let findSelection = null;
 let outlineEntries = [];
 let outlineKind = null;
 
@@ -117,6 +128,7 @@ async function openFile(path, options = {}) {
   openingFile = true;
   hideLinkMenu();
   clearOutline();
+  resetDocumentFind();
   viewer.classList.remove("plain");
   viewer.classList.add("empty");
   viewer.textContent = "문서를 불러오는 중…";
@@ -144,6 +156,7 @@ async function openFile(path, options = {}) {
     currentFileStamp = file.stamp;
     renderFile(file);
     refreshOutline(file.kind);
+    findButton.disabled = !["markdown", "html", "text", "docx-html", "hwpx", "hwp"].includes(file.kind);
     updateFileHistory(path, previousFile, options);
   } catch (err) {
     if (requestId !== fileRequestId) return;
@@ -513,6 +526,7 @@ function baseName(p) {
 
 function showError(msg) {
   clearOutline();
+  resetDocumentFind();
   viewer.classList.remove("empty", "plain");
   viewer.innerHTML = `<div class="error">${escapeHtml(msg)}</div>`;
 }
@@ -700,7 +714,12 @@ $("#btn-zoom-reset").addEventListener("click", () => applyDocumentZoom(100));
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   if (!ctrl) return;
-  if (!e.altKey && (e.key === "+" || e.key === "=")) {
+  if (!e.altKey && e.key.toLowerCase() === "f") {
+    if (!findButton.disabled && !openingFile) {
+      e.preventDefault();
+      openFind();
+    }
+  } else if (!e.altKey && (e.key === "+" || e.key === "=")) {
     e.preventDefault();
     applyDocumentZoom(documentZoom + ZOOM_STEP);
   } else if (!e.altKey && e.key === "-") {
@@ -713,6 +732,139 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     $("#btn-toggle-sidebar").click();
   }
+});
+
+// Find uses ranges in the existing, sanitized document. It never wraps or
+// rewrites rendered HTML, and does not search the surrounding application UI.
+const findBlockSelector = "p,h1,h2,h3,h4,h5,h6,li,td,th,pre,div,article,section,blockquote,dt,dd,caption,figcaption";
+function clearFindHighlight() {
+  if (typeof CSS !== "undefined" && CSS.highlights) CSS.highlights.delete("mydoo-find");
+  if (findSelection) {
+    const selection = window.getSelection?.();
+    if (selection?.rangeCount) {
+      const selected = selection.getRangeAt(0);
+      if (selected.startContainer === findSelection.startContainer &&
+          selected.startOffset === findSelection.startOffset &&
+          selected.endContainer === findSelection.endContainer &&
+          selected.endOffset === findSelection.endOffset) selection.removeAllRanges();
+    }
+    findSelection = null;
+  }
+}
+function clearFindMatches() {
+  clearFindHighlight();
+  findMatches = [];
+  findIndex = -1;
+  findCapped = false;
+  findPrev.disabled = findNext.disabled = true;
+  findStatus.textContent = "";
+}
+function closeFind(restoreFocus = false, clearQuery = false) {
+  clearFindMatches();
+  findPanel.hidden = true;
+  findButton.setAttribute("aria-expanded", "false");
+  if (clearQuery) findInput.value = "";
+  if (restoreFocus && !findButton.disabled) findButton.focus();
+}
+function resetDocumentFind() {
+  closeFind(false, true);
+  findButton.disabled = true;
+}
+function openFind() {
+  if (findButton.disabled || openingFile) return;
+  findPanel.hidden = false;
+  findButton.setAttribute("aria-expanded", "true");
+  findInput.focus();
+  findInput.select?.();
+  if (findInput.value.trim()) runFind();
+}
+function visibleTextNode(node) {
+  const parent = node.parentElement;
+  if (!parent || !node.data || parent.closest("[hidden],script,style,template,svg,.mermaid")) return false;
+  // Text hidden by style/ancestor layout is not a document search result.
+  return parent.getClientRects().length > 0 && getComputedStyle(parent).visibility === "visible";
+}
+function runFind() {
+  clearFindMatches();
+  if (findButton.disabled || findPanel.hidden) return;
+  const query = findInput.value.trim();
+  if (!query) { findStatus.textContent = "검색어를 입력하세요."; return; }
+  if (query.length > 200) { findStatus.textContent = "검색어는 최대 200자입니다."; return; }
+  const escaped = Array.from(query, ch => "\\^$.*+?()[]{}|".includes(ch) ? "\\" + ch : ch).join("");
+  const pattern = new RegExp(escaped, "giu");
+  let block = null;
+  let parts = [], segments = [], length = 0;
+  const scanBlock = () => {
+    if (!segments.length) return;
+    const text = parts.join("");
+    pattern.lastIndex = 0;
+    let match, startIndex = 0, endIndex = 0;
+    while ((match = pattern.exec(text))) {
+      if (findMatches.length === FIND_LIMIT) { findCapped = true; break; }
+      const start = match.index, end = start + match[0].length;
+      while (startIndex + 1 < segments.length && start >= segments[startIndex].end) startIndex++;
+      endIndex = Math.max(endIndex, startIndex);
+      while (endIndex + 1 < segments.length && end > segments[endIndex].end) endIndex++;
+      const first = segments[startIndex], last = segments[endIndex];
+      const range = document.createRange();
+      range.setStart(first.node, start - first.start);
+      range.setEnd(last.node, end - last.start);
+      findMatches.push(range);
+    }
+    parts = []; segments = []; length = 0;
+  };
+  const walker = document.createTreeWalker(viewer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node && !findCapped; node = walker.nextNode()) {
+    if (node.nodeType === 1) {
+      if (node.tagName === "BR") { scanBlock(); block = null; }
+      continue;
+    }
+    if (!visibleTextNode(node)) continue;
+    const nextBlock = node.parentElement.closest(findBlockSelector) || viewer;
+    if (nextBlock !== block) { scanBlock(); block = nextBlock; }
+    if (findCapped) break;
+    segments.push({node, start:length, end:length + node.data.length});
+    length += node.data.length;
+    parts.push(node.data);
+  }
+  if (!findCapped) scanBlock();
+  if (!findMatches.length) { findStatus.textContent = "일치 항목 없음"; return; }
+  findPrev.disabled = findNext.disabled = false;
+  showFindMatch(0);
+}
+function showFindMatch(index) {
+  if (!findMatches.length) return;
+  clearFindHighlight();
+  findIndex = (index + findMatches.length) % findMatches.length;
+  const range = findMatches[findIndex];
+  if (typeof CSS !== "undefined" && CSS.highlights && typeof Highlight === "function") {
+    CSS.highlights.set("mydoo-find", new Highlight(range));
+  } else {
+    const selection = window.getSelection?.();
+    if (selection) { selection.removeAllRanges(); selection.addRange(range); findSelection = range; }
+  }
+  findStatus.textContent = `${findIndex + 1} / ${findMatches.length}${findCapped ? "+" : ""}`;
+  const rect = range.getBoundingClientRect(), bounds = viewer.getBoundingClientRect();
+  // Scroll the document, not the search field or outside application chrome.
+  const zoom = documentZoom / 100;
+  viewer.scrollBy({
+    top: rect.top < bounds.top || rect.bottom > bounds.bottom ? (rect.top - bounds.top - 16) / zoom : 0,
+    left: rect.left < bounds.left || rect.right > bounds.right ? (rect.left - bounds.left - 16) / zoom : 0,
+    behavior:"auto",
+  });
+}
+
+resetDocumentFind();
+findButton.addEventListener("click", () => findPanel.hidden ? openFind() : closeFind(true));
+findInput.addEventListener("input", runFind);
+findInput.addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); showFindMatch(findIndex + (e.shiftKey ? -1 : 1)); }
+});
+findPrev.addEventListener("click", () => showFindMatch(findIndex - 1));
+findNext.addEventListener("click", () => showFindMatch(findIndex + 1));
+$("#find-close").addEventListener("click", () => closeFind(true));
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !findPanel.hidden) { e.preventDefault(); closeFind(true); }
 });
 
 // Build a local document outline from the sanitized, displayed headings.

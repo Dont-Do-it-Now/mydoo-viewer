@@ -24,6 +24,7 @@
       <header id="topbar">
         <button id="btn-toggle-sidebar" class="ghost" title="탐색기 (Ctrl+B)">📁 탐색기</button>
         <div id="current-file" class="current"></div>
+        <button id="btn-find" class="ghost" type="button" aria-controls="find-panel" aria-expanded="false" title="문서 검색 (Ctrl+F)" disabled>찾기</button>
         <button id="btn-outline" class="ghost" type="button" aria-controls="document-outline" aria-expanded="false" title="문서 목차" disabled>목차</button>
         <div class="document-zoom" role="group" aria-label="문서 확대/축소">
           <button id="btn-zoom-out" class="ghost" type="button" aria-label="문서 축소" title="문서 축소 (Ctrl+-)">−</button>
@@ -31,6 +32,13 @@
           <button id="btn-zoom-in" class="ghost" type="button" aria-label="문서 확대" title="문서 확대 (Ctrl++)">+</button>
         </div>
       </header>
+      <div id="find-panel" role="search" aria-label="문서 검색" hidden>
+        <input id="find-query" type="search" maxlength="200" placeholder="문서에서 찾기" aria-label="문서 검색어">
+        <span id="find-status" role="status" aria-live="polite"></span>
+        <button id="find-prev" class="ghost" type="button" aria-label="이전 일치 항목" disabled>↑</button>
+        <button id="find-next" class="ghost" type="button" aria-label="다음 일치 항목" disabled>↓</button>
+        <button id="find-close" class="ghost" type="button" aria-label="검색 닫기">×</button>
+      </div>
       <nav id="document-outline" aria-label="문서 목차" hidden></nav>
       <article id="viewer" class="markdown-body viewer empty">
         <div class="welcome">
