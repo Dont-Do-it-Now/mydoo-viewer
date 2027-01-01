@@ -13,6 +13,7 @@ const linkMenuCopy = $("#link-menu-copy");
 const outlineButton = $("#btn-outline");
 const outlinePanel = $("#document-outline");
 let outlineEntries = [];
+let outlineKind = null;
 
 let currentDir = null;
 let directoryRequestId = 0;
@@ -142,7 +143,7 @@ async function openFile(path, options = {}) {
     currentFile = path;
     currentFileStamp = file.stamp;
     renderFile(file);
-    refreshOutline();
+    refreshOutline(file.kind);
     updateFileHistory(path, previousFile, options);
   } catch (err) {
     if (requestId !== fileRequestId) return;
@@ -204,7 +205,11 @@ async function openExternalLink(anchor) {
   if (openingFile || !currentFile || !viewer.contains(anchor)) return;
   const requestId = fileRequestId;
   const href = anchor.getAttribute("href");
-  if (!href || href.startsWith("#")) return;
+  if (!href) return;
+  if (href.startsWith("#")) {
+    navigateDocumentFragment(href);
+    return;
+  }
 
   const localPath = anchor.dataset.localPath;
   if (localPath && isViewerFile(localPath)) {
@@ -228,6 +233,51 @@ async function openExternalLink(anchor) {
   } catch (err) {
     if (requestId === fileRequestId) showToast(`링크를 열 수 없음: ${err}`);
   }
+}
+
+// Resolve only inside the rendered, sanitized document. Do not change
+// application URL/history or let a document fragment target the viewer chrome.
+function navigateDocumentFragment(href) {
+  const fragment = safeDecodeURIComponent(href.slice(1));
+  if (!fragment) {
+    focusDocumentTarget(viewer);
+    viewer.scrollTop = 0;
+    viewer.scrollLeft = 0;
+    return;
+  }
+  const named = Array.from(viewer.querySelectorAll("[id],a[name]"));
+  let target = named.find(element => element.getAttribute("id") === fragment ||
+    (element.tagName === "A" && element.getAttribute("name") === fragment));
+
+  // Marked 14 no longer generates heading IDs. Provide local Markdown
+  // heading slugs without mutating sanitized IDs or relying on a CSS selector.
+  if (!target && outlineKind === "markdown") {
+    const used = new Set(named.flatMap(element =>
+      [element.getAttribute("id"), element.tagName === "A" && element.getAttribute("name")].filter(Boolean)));
+    const nextSuffix = new Map();
+    for (const { heading, label } of outlineEntries) {
+      if (heading.getAttribute("id")) continue;
+      const base = label.toLowerCase().replace(/[^\p{L}\p{N}\p{M}_\-\s]/gu, "").replace(/\s+/g, "-");
+      if (!base) continue;
+      let slug = base;
+      let suffix = nextSuffix.get(base) || 1;
+      while (used.has(slug)) slug = `${base}-${suffix++}`;
+      nextSuffix.set(base, suffix);
+      used.add(slug);
+      if (slug === fragment) { target = heading; break; }
+    }
+  }
+  if (!target || !viewer.contains(target)) {
+    showToast("문서 안에서 해당 위치를 찾을 수 없습니다.");
+    return;
+  }
+  focusDocumentTarget(target);
+  target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
+function focusDocumentTarget(target) {
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.focus?.({ preventScroll: true });
 }
 
 function normalizeViewerLinks() {
@@ -662,12 +712,14 @@ function closeOutline(restoreFocus = false) {
 
 function clearOutline() {
   outlineEntries = [];
+  outlineKind = null;
   outlineButton.disabled = true;
   closeOutline();
 }
 
-function refreshOutline() {
+function refreshOutline(kind) {
   clearOutline();
+  outlineKind = kind;
   for (const heading of viewer.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
     const label = heading.textContent.trim().replace(/\s+/g, " ");
     if (!label) continue;

@@ -22,10 +22,14 @@ function harness(initialStorage = {}) {
       classList: { add() {}, remove() {}, contains() { return false; } },
       addEventListener(type, handler) { this[type] = handler; },
       querySelectorAll(selector) {
-        return selector === "h1,h2,h3,h4,h5,h6" ? this.headings : [];
+        if (selector === "h1,h2,h3,h4,h5,h6") return this.headings;
+        if (selector === "[id],a[name]") return this.headings.filter(el => el.getAttribute("id") || el.getAttribute("name"));
+        return [];
       },
       contains(item) { return this.headings.includes(item) || !item?.tagName; },
       setAttribute(name, value) { this.attributes[name] = value; },
+      getAttribute(name) { return this.attributes[name] ?? null; },
+      hasAttribute(name) { return Object.hasOwn(this.attributes, name); },
       focus() { this.focused = true; },
       scrollIntoView(options) { this.scrolled = options; },
       get textContent() {
@@ -59,11 +63,11 @@ function harness(initialStorage = {}) {
       } } },
       addEventListener(type, handler) { windowHandlers.set(type, handler); }, matchMedia() { return { matches: false }; }
     },
-    marked: { setOptions() {} },
+    marked: { setOptions() {}, parse(value) { return value; } },
     localStorage: { getItem(key) { return saved.get(key) ?? null; },
       setItem(key, value) { saved.set(key, value); } },
     history: { state: null, replaceState(value) { this.state = value; historyWrites.push(value.file); }, pushState(value) { this.state = value; historyWrites.push(value.file); } },
-    Uint8Array, atob,
+    Uint8Array, atob, setTimeout() {}, clearTimeout() {},
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
     DOMPurify: { sanitize(value) { return value; } },
   });
@@ -462,4 +466,93 @@ test("outline controls exist outside the document viewer and start disabled and 
   const page = fs.readFileSync(path.join(__dirname, "../src/index.html"), "utf8");
   assert.match(page, /<button id="btn-outline"[^>]*aria-controls="document-outline"[^>]*aria-expanded="false"[^>]*disabled/);
   assert.match(page, /<nav id="document-outline"[^>]*hidden><\/nav>\s*<article id="viewer"/);
+});
+
+test("document pointer interactions remain enabled except while resizing", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../src/styles.css"), "utf8");
+  assert.doesNotMatch(css, /(?:^|\})\s*#viewer\s*\{[^}]*pointer-events:\s*none/m);
+  assert.match(css, /body\.resizing #viewer\s*\{[^}]*pointer-events:\s*none/);
+});
+
+test("local fragment links scroll and focus a sanitized document target without native access", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>첫 제목</h1><h2>목표</h2>"));
+  await opened;
+  const target = h.node("#viewer").headings[1];
+  target.setAttribute("id", "두 번째");
+  const before = h.pending.size;
+  await h.link("#%EB%91%90%20%EB%B2%88%EC%A7%B8");
+  assert.equal(target.scrolled.block, "start");
+  assert.equal(target.focused, true);
+  assert.equal(target.attributes.tabindex, "-1");
+  assert.equal(h.pending.size, before);
+  assert.deepEqual(h.historyWrites, []);
+});
+
+test("Markdown fragment headings resolve case-normalized Unicode slugs and duplicate suffixes", async () => {
+  const h = harness();
+  const opened = h.open("fixture.md");
+  h.pending.get("read_file:fixture.md").resolve({ ...text("<h1>제목 One!</h1><h2>제목 One!</h2>"), kind: "markdown" });
+  await opened;
+  const headings = h.node("#viewer").headings;
+  await h.link("#%EC%A0%9C%EB%AA%A9-one-1");
+  assert.equal(headings[1].scrolled.block, "start");
+  assert.equal(headings[0].scrolled, undefined);
+  await h.link("#%EC%A0%9C%EB%AA%A9-one");
+  assert.equal(headings[0].scrolled.block, "start");
+});
+
+test("empty fragment returns to document top and missing fragments never invoke native routing", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h2>Local</h2>"));
+  await opened;
+  const viewer = h.node("#viewer");
+  viewer.scrollTop = 225;
+  const before = h.pending.size;
+  await h.link("#");
+  assert.equal(viewer.scrollTop, 0);
+  await h.link("#outside-viewer");
+  assert.match(h.node("#toast").textContent, /문서/);
+  assert.equal(h.pending.size, before);
+});
+
+test("Markdown fragments do not retain previous document headings", async () => {
+  const h = harness();
+  const a = h.open("a.md");
+  h.pending.get("read_file:a.md").resolve({ ...text("<h1>Old</h1>"), kind: "markdown" });
+  await a;
+  const prior = h.node("#viewer").headings[0];
+  const b = h.open("b.html");
+  h.pending.get("read_file:b.html").resolve(html("<h2>New</h2>"));
+  await b;
+  await h.link("#old");
+  assert.equal(prior.scrolled, undefined);
+  assert.match(h.node("#toast").textContent, /문서/);
+});
+
+test("explicit sanitized IDs take precedence over Markdown generated heading slugs", async () => {
+  const h = harness();
+  const opened = h.open("fixture.md");
+  h.pending.get("read_file:fixture.md").resolve({ ...text("<h1>Section</h1><h2>Explicit</h2>"), kind: "markdown" });
+  await opened;
+  const headings = h.node("#viewer").headings;
+  headings[1].setAttribute("id", "section");
+  await h.link("#section");
+  assert.equal(headings[1].scrolled.block, "start");
+  assert.equal(headings[0].scrolled, undefined);
+  await h.link("#section-1");
+  assert.equal(headings[0].scrolled.block, "start");
+});
+
+test("malformed percent escape in a local fragment fails locally", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h2>Target</h2>"));
+  await opened;
+  const before = h.pending.size;
+  await h.link("#%invalid");
+  assert.match(h.node("#toast").textContent, /문서/);
+  assert.equal(h.pending.size, before);
 });
