@@ -16,6 +16,7 @@ const findButton = $("#btn-find");
 const findPanel = $("#find-panel");
 const findInput = $("#find-query");
 const findMatchCase = $("#find-match-case");
+const findHighlightAll = $("#find-highlight-all");
 const findStatus = $("#find-status");
 const findPrev = $("#find-prev");
 const findNext = $("#find-next");
@@ -774,6 +775,25 @@ document.addEventListener("keydown", (e) => {
 // Find uses ranges in the existing, sanitized document. It never wraps or
 // rewrites rendered HTML, and does not search the surrounding application UI.
 const findBlockSelector = "p,h1,h2,h3,h4,h5,h6,li,td,th,pre,div,article,section,blockquote,dt,dd,caption,figcaption";
+function supportsRangeHighlights() {
+  return typeof CSS !== "undefined" && CSS.highlights && typeof Highlight === "function";
+}
+function clearAllFindHighlights() {
+  if (typeof CSS !== "undefined" && CSS.highlights) CSS.highlights.delete("mydoo-find-all");
+}
+function updateAllFindHighlights() {
+  clearAllFindHighlights();
+  if (!supportsRangeHighlights() || !findHighlightAll.checked || findPanel.hidden || !findMatches.length) return;
+  CSS.highlights.set("mydoo-find-all", new Highlight(...findMatches));
+  // Keep the current result above the other matches even if the user
+  // turns on Highlight All after navigating. Do not change the range,
+  // current index or scrolling on this visual-only toggle.
+  const current = CSS.highlights.get("mydoo-find");
+  if (current) {
+    CSS.highlights.delete("mydoo-find");
+    CSS.highlights.set("mydoo-find", current);
+  }
+}
 function clearFindHighlight() {
   if (typeof CSS !== "undefined" && CSS.highlights) CSS.highlights.delete("mydoo-find");
   if (findSelection) {
@@ -790,6 +810,7 @@ function clearFindHighlight() {
 }
 function clearFindMatches() {
   clearFindHighlight();
+  clearAllFindHighlights();
   findMatches = [];
   findIndex = -1;
   findCapped = false;
@@ -867,6 +888,7 @@ function runFind() {
   if (!findCapped) scanBlock();
   if (!findMatches.length) { findStatus.textContent = "일치 항목 없음"; return; }
   findPrev.disabled = findNext.disabled = false;
+  updateAllFindHighlights();
   showFindMatch(0);
 }
 function showFindMatch(index) {
@@ -874,8 +896,10 @@ function showFindMatch(index) {
   clearFindHighlight();
   findIndex = (index + findMatches.length) % findMatches.length;
   const range = findMatches[findIndex];
-  if (typeof CSS !== "undefined" && CSS.highlights && typeof Highlight === "function") {
-    CSS.highlights.set("mydoo-find", new Highlight(range));
+  if (supportsRangeHighlights()) {
+    const current = new Highlight(range);
+    current.priority = 1;
+    CSS.highlights.set("mydoo-find", current);
   } else {
     const selection = window.getSelection?.();
     if (selection) { selection.removeAllRanges(); selection.addRange(range); findSelection = range; }
@@ -892,6 +916,9 @@ function showFindMatch(index) {
 }
 
 resetDocumentFind();
+findHighlightAll.disabled = !supportsRangeHighlights();
+if (findHighlightAll.disabled) findHighlightAll.title = "이 환경에서는 전체 강조를 지원하지 않습니다.";
+findHighlightAll.addEventListener("change", updateAllFindHighlights);
 findButton.addEventListener("click", () => findPanel.hidden ? openFind() : closeFind(true));
 findInput.addEventListener("input", runFind);
 findMatchCase.addEventListener("change", runFind);

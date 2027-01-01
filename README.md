@@ -75,7 +75,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - Keyboard shortcut: `Ctrl + B` to toggle the sidebar.
 - Document links go through the native local-file validator; embedded routing attributes cannot bypass UNC or extension checks. Bare website/email links remain external, and validated local document links can jump to a heading fragment.
 - Document text selection, scrolling, and link interaction stay enabled except during sidebar resizing. In-document HTML anchors and common Markdown heading fragments (including duplicate headings) jump locally without opening another document.
-- Find in document (Ctrl+F): literal local text search, including inline formatting within a text block, with previous/next (Enter/Shift+Enter), current match highlight, optional case-sensitive matching, count up to 1000, and Escape to close. Separate blocks and hidden content are not combined; rendered diagrams are excluded.
+- Find in document (Ctrl+F): literal local text search, including inline formatting within a text block, with previous/next (Enter/Shift+Enter), current match highlight, optional Highlight All (when range highlights are supported), optional case-sensitive matching, count up to 1000, and Escape to close. Separate blocks and hidden content are not combined; rendered diagrams are excluded.
 - Document outline: select a heading to jump directly to that section; available for rendered documents with headings, with no index or network requests.
 - Document-only zoom (50–200%), with toolbar controls and `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` shortcuts. The zoom is remembered across sessions; the sidebar and toolbar stay their normal size.
 
@@ -87,7 +87,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - 단축키: `Ctrl + B` — 사이드바 토글.
 - 문서 링크는 네이티브 로컬 파일 검증을 거칩니다. 문서의 임의 데이터 속성으로 UNC/확장자 제한을 우회하지 않으며, 웹·메일 링크와 다른 문서의 제목 링크를 올바르게 구분합니다.
 - 본문 선택·스크롤·링크 클릭은 탐색기 폭 조절 중에만 잠깐 제한됩니다. HTML 내부 앵커 및 일반적인 Markdown 제목 링크(중복 제목 포함)는 다른 문서를 열지 않고 해당 위치로 이동합니다.
-- 문서 찾기(Ctrl+F): 현재 본문의 글자 그대로 검색, 인라인 서식이 포함된 같은 블록의 문장 검색, 이전/다음(Shift+Enter/Enter), 현재 일치 부분 강조, 대소문자 구분 선택, 최대 1000개 표시, Escape 닫기. 숨겨진 내용이나 다른 문단은 합쳐 검색하지 않습니다.
+- 문서 찾기(Ctrl+F): 현재 본문의 글자 그대로 검색, 인라인 서식이 포함된 같은 블록의 문장 검색, 이전/다음(Shift+Enter/Enter), 현재 일치 부분 강조, 지원 환경에서 모든 일치 항목 강조 선택, 대소문자 구분 선택, 최대 1000개 표시, Escape 닫기. 숨겨진 내용이나 다른 문단은 합쳐 검색하지 않습니다.
 - 문서 목차: 본문에 제목이 있는 경우 상단 목차를 열면 현재 읽는 위치에 가까운 제목이 표시되고 포커스됩니다. 원하는 항목을 선택하면 해당 위치로 이동합니다. 별도 색인이나 네트워크 요청 없이 동작합니다. 현재 항목 표시 방식은 [PDF.js 목차의 현재 항목 선택](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/base_tree_viewer.js) (Apache-2.0)의 기능을 참고해 HTML 제목 기반으로 독립 구현했습니다.
 - 문서 본문 확대/축소(50–200%): 상단 버튼 또는 `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`. 설정은 저장되며 탐색기와 도구 모음 크기는 유지됩니다.
 - 문서 전환 중 로딩 상태를 표시하며, DOCX 변환이 완료된 뒤 탐색 기록을 갱신합니다. 늦게 도착한 링크 응답은 이미 선택한 새 문서를 덮어쓰지 않습니다.
@@ -143,4 +143,6 @@ MIT — see [LICENSE](LICENSE).
 Questions, feedback, feature requests: **young@mydoo.ai**
 문의·피드백·기능 요청: **young@mydoo.ai**
 
-Find UX reference (including its optional Match Case control): [Mozilla PDF.js find bar](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_find_bar.js) and [find controller](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_find_controller.js) (Apache-2.0). Mydoo independently searches its rendered, sanitized DOM without copying PDF.js code or dependencies.
+Find UX reference (including its optional Match Case and Highlight All controls): [Mozilla PDF.js find bar](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_find_bar.js) and [find controller](https://github.com/mozilla/pdf.js/blob/29dcfeb362b7ababccc176515e0662ab53cd642b/web/pdf_find_controller.js) (Apache-2.0). Mydoo independently searches its rendered, sanitized DOM without copying PDF.js code or dependencies.
+
+Highlight All uses the existing bounded local DOM match ranges, not a second text scan. The active match remains visually distinct when moving between results; closing Find or replacing the document clears both highlights. The control is disabled when native range highlights are unavailable, while the existing single-match fallback remains. The synthetic DOM test suite verifies all 1,000 retained matches can be highlighted, hidden text is excluded, and the current range and scroll position stay unchanged when toggling. Chromium verification used a local synthetic three-match fixture at 480px and 320px with no network requests.

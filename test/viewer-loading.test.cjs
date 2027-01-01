@@ -8,7 +8,7 @@ const source = process.env.MYDOO_TEST_SOURCE
   ? process.env.MYDOO_TEST_SOURCE
   : fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
 
-function harness(initialStorage = {}) {
+function harness(initialStorage = {}, {rangeHighlights = true} = {}) {
   const saved = new Map(Object.entries(initialStorage));
   const historyWrites = [];
   const calls = [];
@@ -84,7 +84,8 @@ function harness(initialStorage = {}) {
     history: { state: null, replaceState(value) { this.state = value; historyWrites.push(value.file); }, pushState(value) { this.state = value; historyWrites.push(value.file); } },
     Uint8Array, atob, setTimeout() {}, clearTimeout() {},
     NodeFilter:{SHOW_TEXT:4,SHOW_ELEMENT:1},
-    CSS:{highlights}, Highlight:class { constructor(range){this.range=range;} },
+    CSS:rangeHighlights ? {highlights} : undefined,
+    Highlight:rangeHighlights ? class { constructor(...ranges){this.range=ranges[0];this.ranges=ranges;} } : undefined,
     getComputedStyle:()=>({visibility:"visible"}),
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
     DOMPurify: { sanitize(value) { return value; } },
@@ -118,6 +119,7 @@ function harness(initialStorage = {}) {
       return nodes;
     },
     highlight:()=>highlights.get("mydoo-find")?.range,
+    allHighlights:()=>highlights.get("mydoo-find-all"),
     historyWrites,
     pop: file => windowHandlers.get("popstate")({ state: { file } }),
     current: () => vm.runInContext("currentFile", context),
@@ -724,6 +726,48 @@ test("case-sensitive find changes literal matches and restores case-insensitive 
   assert.equal(h.node("#find-status").textContent,"1 / 3");
 });
 
+test("highlight-all search keeps current result distinct and does not rerun on toggle", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes=h.textGroups([["first target"],["target"],["hidden",{text:"target",hidden:true}],["target"]]);
+  h.key("f");
+  const all=h.node("#find-highlight-all");
+  all.checked=true;
+  h.node("#find-query").value="target";
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent,"1 / 3");
+  const highlighted=h.allHighlights();
+  assert.equal(highlighted.ranges.length,3);
+  assert.equal(h.highlight().startContainer,nodes[0]);
+  h.click("#find-next");
+  assert.equal(h.allHighlights(),highlighted);
+  assert.equal(h.highlight().startContainer,nodes[1]);
+  const current=h.highlight();
+  const scroll=h.node("#viewer").lastScroll;
+  all.checked=false;all.change();
+  assert.equal(h.allHighlights(),undefined);
+  assert.equal(h.highlight(),current);
+  all.checked=true;all.change();
+  assert.equal(h.allHighlights().ranges.length,3);
+  assert.equal(h.highlight(),current);
+  assert.equal(h.node("#viewer").lastScroll,scroll);
+  h.node("#find-query").value="missing";h.node("#find-query").input();
+  assert.equal(h.allHighlights(),undefined);
+  assert.equal(h.highlight(),undefined);
+  h.node("#find-query").value="target";h.node("#find-query").input();
+  assert.ok(h.allHighlights());
+  h.key("Escape",{ctrlKey:false});
+  assert.equal(h.allHighlights(),undefined);
+  assert.equal(h.highlight(),undefined);
+});
+
+test("highlight-all is disabled if range highlights are unsupported", () => {
+  const h=harness({}, {rangeHighlights:false});
+  assert.equal(h.node("#find-highlight-all").disabled,true);
+});
+
 test("find ignores hidden text and does not join separate blocks or line breaks", async () => {
   const h=harness();
   const opened=h.open("fixture.html");
@@ -743,11 +787,14 @@ test("opening a new document clears old find results and closes the toolbar", as
   const a=h.open("a.txt");
   h.pending.get("read_file:a.txt").resolve(text("old"));
   await a;h.textGroups([["old"]]);h.key("f");
+  h.node("#find-highlight-all").checked=true;
   h.node("#find-query").value="old";h.node("#find-query").input();
   assert.ok(h.highlight());
+  assert.ok(h.allHighlights());
   const b=h.open("b.txt");
   assert.equal(h.node("#find-panel").hidden,true);
   assert.equal(h.highlight(),undefined);
+  assert.equal(h.allHighlights(),undefined);
   assert.equal(h.node("#find-query").value,"");
   h.pending.get("read_file:b.txt").resolve(text("new"));
   await b;
@@ -761,11 +808,13 @@ test("find caps retained matches and escape closes without a native action", asy
   await opened;
   h.textGroups([["a ".repeat(1005)]]);
   const calls=h.calls.length;
-  h.key("f");h.node("#find-query").value="a";h.node("#find-query").input();
+  h.key("f");h.node("#find-highlight-all").checked=true;h.node("#find-query").value="a";h.node("#find-query").input();
   assert.match(h.node("#find-status").textContent,/1000\+/);
+  assert.equal(h.allHighlights().ranges.length,1000);
   h.key("Escape",{ctrlKey:false});
   assert.equal(h.node("#find-panel").hidden,true);
   assert.equal(h.highlight(),undefined);
+  assert.equal(h.allHighlights(),undefined);
   assert.equal(h.calls.length,calls);
 });
 
