@@ -11,6 +11,7 @@ const source = process.env.MYDOO_TEST_SOURCE
 function harness(initialStorage = {}) {
   const saved = new Map(Object.entries(initialStorage));
   const historyWrites = [];
+  const calls = [];
   const documentHandlers = new Map();
   const windowHandlers = new Map();
   const pending = new Map();
@@ -18,11 +19,12 @@ function harness(initialStorage = {}) {
   function element(tagName = "") {
     return {
       tagName: tagName.toUpperCase(), dataset: {}, style: { zoom: "" },
-      disabled: false, hidden: false, children: [], headings: [], attributes: {},
+      disabled: false, hidden: false, children: [], headings: [], links: [], attributes: {},
       classList: { add() {}, remove() {}, contains() { return false; } },
       addEventListener(type, handler) { this[type] = handler; },
       querySelectorAll(selector) {
         if (selector === "h1,h2,h3,h4,h5,h6") return this.headings;
+        if (selector === "a[href]") return this.links;
         if (selector === "[id],a[name]") return this.headings.filter(el => el.getAttribute("id") || el.getAttribute("name"));
         return [];
       },
@@ -58,6 +60,7 @@ function harness(initialStorage = {}) {
   const context = vm.createContext({
     document, window: {
       __TAURI__: { core: { invoke(command, args = {}) {
+        calls.push({ command, args });
         if (command === "initial_file") return Promise.resolve(null);
         return new Promise((resolve, reject) => pending.set(command + ":" + args.path, { resolve, reject }));
       } } },
@@ -74,7 +77,16 @@ function harness(initialStorage = {}) {
   vm.runInContext(source, context);
   return { context, pending, read: () => document.querySelector("#viewer").textContent,
     open: (name, options = {}) => vm.runInContext("openFile(" + JSON.stringify(name) + "," + JSON.stringify(options) + ")", context),
-    link: href => { context.testAnchor = { dataset: {}, getAttribute: () => href }; return vm.runInContext("openExternalLink(testAnchor)", context); },
+    link: (href, dataset = {}) => { context.testAnchor = { dataset, getAttribute: () => href }; return vm.runInContext("openExternalLink(testAnchor)", context); },
+    normalize: (raw, resolved, dataset = {}) => {
+      const anchor = { dataset, href: resolved, getAttribute: () => raw,
+        setAttribute(_name, value) { this.link = value; } };
+      document.querySelector("#viewer").links = [anchor];
+      vm.runInContext("normalizeViewerLinks()", context);
+      document.querySelector("#viewer").links = [];
+      return anchor;
+    },
+    calls,
     historyWrites,
     pop: file => windowHandlers.get("popstate")({ state: { file } }),
     current: () => vm.runInContext("currentFile", context),
@@ -555,4 +567,66 @@ test("malformed percent escape in a local fragment fails locally", async () => {
   await h.link("#%invalid");
   assert.match(h.node("#toast").textContent, /문서/);
   assert.equal(h.pending.size, before);
+});
+
+test("bare email and website are not mistaken for local paths by resolved Tauri URL", async () => {
+  const h = harness();
+  const opened = h.open("C:\\docs\\fixture.html");
+  h.pending.get("read_file:C:\\docs\\fixture.html").resolve(html("<h1>Fixture</h1>"));
+  await opened;
+  const email = h.normalize("reader@example.test", "http://tauri.localhost/reader@example.test");
+  assert.equal(email.link, "mailto:reader@example.test");
+  const web = h.normalize("www.example.test", "http://tauri.localhost/www.example.test");
+  assert.equal(web.link, "https://www.example.test");
+});
+
+test("local document links preserve literal encoded filename and heading fragment separately", async () => {
+  const h = harness();
+  const opened = h.open("C:\\docs\\fixture.html");
+  h.pending.get("read_file:C:\\docs\\fixture.html").resolve(html("<h1>Fixture</h1>"));
+  await opened;
+  const a = h.normalize("next%20%23part.md#heading", "http://tauri.localhost/next%20%23part.md#heading");
+  assert.equal(a.link, "file:///C:/docs/next%20%23part.md#heading");
+});
+
+test("malformed percent escape in a Tauri-local href cannot break document rendering", async () => {
+  const h = harness();
+  const opened = h.open("C:\\docs\\fixture.html");
+  h.pending.get("read_file:C:\\docs\\fixture.html").resolve(html("<h1>Fixture</h1>"));
+  await opened;
+  assert.doesNotThrow(() => h.normalize("http://tauri.localhost/bad%escape.md", ""));
+  assert.equal(h.current(), "C:\\docs\\fixture.html");
+});
+
+test("document-supplied local-path data cannot bypass the native link validator", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>Fixture</h1>"));
+  await opened;
+  const call = h.link("file:////synthetic.invalid/share/test.md", { localPath: "\\\\synthetic.invalid\\share\\test.md" });
+  // No real native command is executed: the harness records invocations only.
+  const native = h.pending.get("open_external_link:undefined");
+  if (native) native.reject(new Error("network path denied"));
+  const bypass = h.pending.get("read_file:\\\\synthetic.invalid\\share\\test.md");
+  if (bypass) bypass.resolve(text("unexpected synthetic read"));
+  await call;
+  assert.ok(native, "native link validation must be used");
+  assert.ok(!bypass, "direct document-supplied path read must not occur");
+  assert.equal(h.current(), "fixture.html");
+});
+
+test("validated local document link applies its heading fragment after rendering", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>Fixture</h1>"));
+  await opened;
+  const call = h.link("file:///C:/docs/next.md#next-heading");
+  h.pending.get("open_external_link:undefined").resolve({ action: "view", path: "next.md" });
+  await new Promise(setImmediate);
+  h.pending.get("read_file:next.md").resolve({ ...text("<h2>Next Heading</h2>"), kind: "markdown" });
+  await call;
+  assert.equal(h.current(), "next.md");
+  const heading = h.node("#viewer").headings[0];
+  assert.equal(heading.scrolled.block, "start");
+  assert.equal(heading.focused, true);
 });

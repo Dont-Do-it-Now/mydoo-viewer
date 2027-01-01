@@ -73,6 +73,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - Automatic system dark / light theme, with a manual toggle (persisted via `localStorage`).
 - Windows file associations — installed extensions open directly via double-click.
 - Keyboard shortcut: `Ctrl + B` to toggle the sidebar.
+- Document links go through the native local-file validator; embedded routing attributes cannot bypass UNC or extension checks. Bare website/email links remain external, and validated local document links can jump to a heading fragment.
 - Document text selection, scrolling, and link interaction stay enabled except during sidebar resizing. In-document HTML anchors and common Markdown heading fragments (including duplicate headings) jump locally without opening another document.
 - Document outline: select a heading to jump directly to that section; available for rendered documents with headings, with no index or network requests.
 - Document-only zoom (50–200%), with toolbar controls and `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` shortcuts. The zoom is remembered across sessions; the sidebar and toolbar stay their normal size.
@@ -83,6 +84,7 @@ Get the latest installer from the [Releases page](https://github.com/kocoredisk/
 - 시스템 다크/라이트 테마 자동 + 수동 토글(상태는 `localStorage`에 저장됩니다).
 - 윈도우 파일 연결 — 설치 시 위 확장자들은 더블클릭으로 바로 열립니다.
 - 단축키: `Ctrl + B` — 사이드바 토글.
+- 문서 링크는 네이티브 로컬 파일 검증을 거칩니다. 문서의 임의 데이터 속성으로 UNC/확장자 제한을 우회하지 않으며, 웹·메일 링크와 다른 문서의 제목 링크를 올바르게 구분합니다.
 - 본문 선택·스크롤·링크 클릭은 탐색기 폭 조절 중에만 잠깐 제한됩니다. HTML 내부 앵커 및 일반적인 Markdown 제목 링크(중복 제목 포함)는 다른 문서를 열지 않고 해당 위치로 이동합니다.
 - 문서 목차: 본문에 제목이 있는 경우 상단 목차를 열고 원하는 항목을 선택하면 해당 위치로 이동합니다. 별도 색인이나 네트워크 요청 없이 동작합니다.
 - 문서 본문 확대/축소(50–200%): 상단 버튼 또는 `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`. 설정은 저장되며 탐색기와 도구 모음 크기는 유지됩니다.

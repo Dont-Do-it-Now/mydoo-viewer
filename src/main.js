@@ -204,20 +204,17 @@ function showToast(message) {
 async function openExternalLink(anchor) {
   if (openingFile || !currentFile || !viewer.contains(anchor)) return;
   const requestId = fileRequestId;
-  const href = anchor.getAttribute("href");
+  const href = anchor.getAttribute("href")?.trim();
   if (!href) return;
   if (href.startsWith("#")) {
     navigateDocumentFragment(href);
     return;
   }
 
-  const localPath = anchor.dataset.localPath;
-  if (localPath && isViewerFile(localPath)) {
-    await openFile(localPath, { pushHistory: true });
-    if (fileRequestId === requestId + 1 && currentFile === localPath) highlightInTree(localPath);
-    return;
-  }
-
+  // Document HTML can supply arbitrary data-* attributes. Every non-fragment
+  // link must use native validation; never pass a document-provided path
+  // directly to read_file (which also serves trusted file-picker opens).
+  const fragment = linkFragment(href);
   try {
     const result = await invoke("open_external_link", {
       target: href,
@@ -228,7 +225,10 @@ async function openExternalLink(anchor) {
     // 지원 문서로 확인된 로컬 파일은 외부 앱 대신 뷰어 안에서 연다.
     if (result?.action === "view" && result.path) {
       await openFile(result.path, { pushHistory: true });
-      if (fileRequestId === requestId + 1 && currentFile === result.path) highlightInTree(result.path);
+      if (fileRequestId === requestId + 1 && currentFile === result.path) {
+        highlightInTree(result.path);
+        if (fragment) navigateDocumentFragment(fragment);
+      }
     }
   } catch (err) {
     if (requestId === fileRequestId) showToast(`링크를 열 수 없음: ${err}`);
@@ -280,15 +280,23 @@ function focusDocumentTarget(target) {
   target.focus?.({ preventScroll: true });
 }
 
+function linkFragment(href) {
+  const index = href.indexOf("#");
+  return index < 0 ? "" : href.slice(index);
+}
+
 function normalizeViewerLinks() {
   viewer.querySelectorAll("a[href]").forEach((anchor) => {
     const rawHref = anchor.getAttribute("href")?.trim();
+    // Do not retain a document-supplied internal routing hint.
+    delete anchor.dataset.localPath;
     if (!rawHref || rawHref.startsWith("#")) return;
 
-    const localPath = localPathFromHref(rawHref) || localPathFromHref(anchor.href);
+    // Classify the literal href, not anchor.href resolved against the
+    // application's origin: a bare website/email is not a local document.
+    const localPath = localPathFromHref(rawHref);
     if (localPath) {
-      anchor.dataset.localPath = localPath;
-      setLinkHref(anchor, fileUrl(localPath));
+      setLinkHref(anchor, fileUrl(localPath) + linkFragment(rawHref));
       return;
     }
 
@@ -309,11 +317,16 @@ function normalizeViewerLinks() {
 }
 
 function localPathFromHref(href) {
-  const local = href.match(/^https?:\/\/tauri\.localhost\/([^?#]*)/i);
-  if (local) return joinWithCurrentDir(decodeURIComponent(local[1]).replace(/\//g, "\\"));
-  if (hasUriScheme(href) || href.startsWith("//")) return null;
+  // Strip literal URL delimiters before percent-decoding, so a filename
+  // containing encoded '#' remains a filename, not a heading fragment.
+  const pathPart = href.split(/[?#]/, 1)[0];
+  if (!pathPart) return null;
+  const local = pathPart.match(/^https?:\/\/tauri\.localhost\/(.*)$/i);
+  if (local) return joinWithCurrentDir(safeDecodeURIComponent(local[1]).replace(/\//g, "\\"));
+  if (/^[A-Za-z]:[\\/]/.test(pathPart)) return safeDecodeURIComponent(pathPart).replace(/\//g, "\\");
+  if (hasUriScheme(pathPart) || pathPart.startsWith("//")) return null;
   if (!currentFile || looksLikeEmail(href)) return null;
-  const decodedHref = safeDecodeURIComponent(href);
+  const decodedHref = safeDecodeURIComponent(pathPart);
   if (isViewerFile(decodedHref)) return joinWithCurrentDir(decodedHref.replace(/\//g, "\\"));
   if (looksLikeWebUrl(href)) return null;
   return joinWithCurrentDir(decodedHref.replace(/\//g, "\\"));
