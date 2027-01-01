@@ -12,6 +12,7 @@ const linkMenuOpen = $("#link-menu-open");
 const linkMenuCopy = $("#link-menu-copy");
 
 let currentDir = null;
+let directoryRequestId = 0;
 let currentFile = null;
 let currentFileStamp = null;
 let checkingReload = false;
@@ -74,23 +75,31 @@ function renderTree(entries) {
 }
 
 async function loadDir(dir) {
+  const requestId = ++directoryRequestId;
   try {
     const entries = await invoke("list_dir", { path: dir });
+    if (requestId !== directoryRequestId) return;
     currentDir = dir;
     sidebarPath.textContent = dir;
     sidebarPath.title = dir;
     renderTree(entries);
   } catch (err) {
-    showError(`폴더를 읽을 수 없음: ${err}`);
+    if (requestId === directoryRequestId) showError(`폴더를 읽을 수 없음: ${err}`);
   }
 }
 
 async function loadDrives() {
-  const drives = await invoke("list_drives");
-  currentDir = null;
-  sidebarPath.textContent = "내 PC";
-  sidebarPath.title = "";
-  renderTree(drives);
+  const requestId = ++directoryRequestId;
+  try {
+    const drives = await invoke("list_drives");
+    if (requestId !== directoryRequestId) return;
+    currentDir = null;
+    sidebarPath.textContent = "내 PC";
+    sidebarPath.title = "";
+    renderTree(drives);
+  } catch (err) {
+    if (requestId === directoryRequestId) showError(`드라이브를 읽을 수 없음: ${err}`);
+  }
 }
 
 function markActive(li) {
@@ -439,7 +448,9 @@ function highlightInTree(path) {
 async function openSidebarWithDefault() {
   // 사이드바 열릴 때 기본 진입점 — 홈
   if (!currentDir) {
+    const requestId = ++directoryRequestId;
     const home = await invoke("home_dir");
+    if (requestId !== directoryRequestId) return;
     if (home) await loadDir(home);
     else await loadDrives();
   }
@@ -453,7 +464,9 @@ $("#btn-toggle-sidebar").addEventListener("click", async () => {
 
 // 사이드바 내부 버튼
 $("#btn-home").addEventListener("click", async () => {
+  const requestId = ++directoryRequestId;
   const home = await invoke("home_dir");
+  if (requestId !== directoryRequestId) return;
   if (home) loadDir(home);
 });
 
@@ -461,7 +474,9 @@ $("#btn-drives").addEventListener("click", () => loadDrives());
 
 $("#btn-up").addEventListener("click", async () => {
   if (!currentDir) return;
+  const requestId = ++directoryRequestId;
   const parent = await invoke("parent_dir", { path: currentDir });
+  if (requestId !== directoryRequestId) return;
   if (parent && parent !== currentDir) loadDir(parent);
   else loadDrives();
 });
