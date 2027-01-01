@@ -15,6 +15,8 @@ let currentDir = null;
 let currentFile = null;
 let currentFileStamp = null;
 let checkingReload = false;
+let fileRequestId = 0;
+let openingFile = false;
 let toastTimer = null;
 let contextLink = null;
 
@@ -98,18 +100,24 @@ function markActive(li) {
 
 async function openFile(path, options = {}) {
   const previousFile = currentFile;
+  const requestId = ++fileRequestId;
+  openingFile = true;
   try {
     currentFileLabel.textContent = path;
     document.title = `${baseName(path)} — Mydoo Viewer`;
     const file = await invoke("read_file", { path });
+    if (requestId !== fileRequestId) return;
     currentFile = path;
     currentFileStamp = file.stamp;
-    renderFile(file);
+    renderFile(file, requestId);
     updateFileHistory(path, previousFile, options);
   } catch (err) {
+    if (requestId !== fileRequestId) return;
     currentFile = null;
     currentFileStamp = null;
     showError(friendlyError(err, path));
+  } finally {
+    if (requestId === fileRequestId) openingFile = false;
   }
 }
 
@@ -126,20 +134,24 @@ function updateFileHistory(path, previousFile, options) {
 }
 
 async function reloadFileIfChanged() {
-  if (!currentFile || !currentFileStamp || checkingReload) return;
+  if (!currentFile || !currentFileStamp || checkingReload || openingFile) return;
+  const requestId = fileRequestId;
   checkingReload = true;
   try {
     const nextStamp = await invoke("file_stamp", { path: currentFile });
+    if (requestId !== fileRequestId) return;
     if (
       nextStamp.modified_ms !== currentFileStamp.modified_ms ||
       nextStamp.size !== currentFileStamp.size
     ) {
+      const reloadRequestId = fileRequestId + 1;
       await openFile(currentFile);
+      if (reloadRequestId !== fileRequestId || !currentFile) return;
       highlightInTree(currentFile);
       showToast("파일 변경사항이 있어 다시 불러왔습니다.");
     }
   } catch (err) {
-    showError(friendlyError(err, currentFile));
+    if (requestId === fileRequestId) showError(friendlyError(err, currentFile));
   } finally {
     checkingReload = false;
   }
@@ -284,7 +296,7 @@ function friendlyError(err, path) {
   return `파일을 열 수 없음: ${msg}`;
 }
 
-function renderFile(file) {
+function renderFile(file, requestId) {
   viewer.classList.remove("empty", "plain");
   const { kind, content } = file;
 
@@ -315,9 +327,12 @@ function renderFile(file) {
   if (kind === "docx") {
     const bytes = base64ToBytes(content);
     mammoth.convertToHtml({ arrayBuffer: bytes.buffer }).then((result) => {
+      if (requestId !== fileRequestId) return;
       viewer.innerHTML = DOMPurify.sanitize(result.value);
       normalizeViewerLinks();
-    }).catch((e) => showError(`docx 변환 실패: ${e}`));
+    }).catch((e) => {
+      if (requestId === fileRequestId) showError(`docx 변환 실패: ${e}`);
+    });
     return;
   }
   if (kind === "hwpx") {
