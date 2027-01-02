@@ -1794,3 +1794,59 @@ test("responsive resize refreshes find once, preserves current range, and stops 
   h.flushResize();
   assert.equal(viewer.findWalks, walks + 1);
 });
+
+test("Escape closes only the focused reader panel and preserves the other", async () => {
+  const h = harness();
+  const loaded = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>Match</h1><h2>Match</h2>"));
+  await loaded;
+  h.textGroups([["match match"]]);
+  h.key("f");
+  const query = h.node("#find-query");
+  query.value = "match";
+  query.input();
+  h.key("F3", {ctrlKey:false});
+  h.click("#btn-outline");
+  const outline = h.node("#document-outline"), find = h.node("#find-panel");
+  const item = outline.children[0];
+  // Model exact membership for these two independent chrome panels.
+  outline.contains = node => outline.children.includes(node);
+  find.contains = node => node === query;
+  assert.equal(h.key("Escape", {ctrlKey:false,target:item,isComposing:true}), false);
+  assert.equal(outline.hidden, false);
+  assert.equal(find.hidden, false);
+  assert.equal(h.key("Escape", {ctrlKey:false,target:item}), true);
+  assert.equal(outline.hidden, true);
+  assert.equal(find.hidden, false);
+  assert.equal(h.node("#find-status").textContent, "2 / 2");
+  assert.equal(h.node("#btn-outline").focused, true);
+  h.click("#btn-outline");
+  assert.equal(h.key("Escape", {ctrlKey:false,target:query}), true);
+  assert.equal(find.hidden, true);
+  assert.equal(outline.hidden, false);
+  assert.equal(h.node("#btn-find").focused, true);
+  assert.equal(h.key("Escape", {ctrlKey:false,target:h.node("#viewer")}), true);
+  assert.equal(outline.hidden, true);
+  assert.equal(h.key("Escape", {ctrlKey:false,target:h.node("#viewer")}), false);
+});
+
+test("Escape outside both panels dismisses the most recently opened panel first", async () => {
+  const h = harness();
+  const loaded = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>Heading</h1>"));
+  await loaded;
+  const viewer = h.node("#viewer");
+  const find = h.node("#find-panel"), outline = h.node("#document-outline");
+  find.contains = outline.contains = () => false;
+  h.click("#btn-outline");
+  h.key("f");
+  assert.equal(h.key("Escape", {ctrlKey:false,target:viewer}), true);
+  assert.equal(find.hidden, true);
+  assert.equal(outline.hidden, false);
+  h.key("f");
+  h.click("#btn-outline"); // close then reopen above the existing search
+  h.click("#btn-outline");
+  assert.equal(h.key("Escape", {ctrlKey:false,target:viewer}), true);
+  assert.equal(outline.hidden, true);
+  assert.equal(find.hidden, false);
+});

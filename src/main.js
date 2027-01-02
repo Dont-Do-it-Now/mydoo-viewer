@@ -33,6 +33,7 @@ let findLayoutTimer = null;
 let findLayoutSize = null;
 let outlineEntries = [];
 let outlineKind = null;
+let lastOpenedReaderPanel = null;
 
 let currentDir = null;
 let directoryRequestId = 0;
@@ -944,7 +945,10 @@ function openFind({ direction = 0, focus = true } = {}) {
   const wasHidden = findPanel.hidden;
   findPanel.hidden = false;
   findButton.setAttribute("aria-expanded", "true");
-  if (wasHidden) findLayoutObserver?.observe(viewer);
+  if (wasHidden) {
+    lastOpenedReaderPanel = findPanel;
+    findLayoutObserver?.observe(viewer);
+  }
   if (focus) {
     findInput.focus();
     findInput.select?.();
@@ -1183,9 +1187,6 @@ findInput.addEventListener("keydown", e => {
 findPrev.addEventListener("click", () => showFindMatch(findIndex - 1));
 findNext.addEventListener("click", () => showFindMatch(findIndex + 1));
 $("#find-close").addEventListener("click", () => closeFind(true));
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !findPanel.hidden) { e.preventDefault(); closeFind(true); }
-});
 
 // Build a local document outline from the sanitized, displayed headings.
 function closeOutline(restoreFocus = false) {
@@ -1257,15 +1258,29 @@ function toggleOutline() {
     outlinePanel.appendChild(item);
   }
   outlinePanel.hidden = false;
+  lastOpenedReaderPanel = outlinePanel;
   outlineButton.setAttribute("aria-expanded", "true");
   (currentItem || outlinePanel.children[0])?.focus();
 }
 
 clearOutline();
 outlineButton.addEventListener("click", toggleOutline);
+// Search and outline can be open together. Dismiss only the focused
+// panel (or the last opened one when focus is elsewhere), preserving the
+// other panel's query, highlights and navigation state.
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !outlinePanel.hidden) {
-    e.preventDefault();
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing ||
+      (findPanel.hidden && outlinePanel.hidden)) return;
+  const target = e.target;
+  const inFind = !findPanel.hidden && target &&
+    (target === findButton || findPanel.contains(target));
+  const inOutline = !outlinePanel.hidden && target &&
+    (target === outlineButton || outlinePanel.contains(target));
+  e.preventDefault();
+  if (inFind || (!findPanel.hidden && !inOutline &&
+      (outlinePanel.hidden || lastOpenedReaderPanel === findPanel))) {
+    closeFind(true);
+  } else {
     closeOutline(true);
   }
 });
