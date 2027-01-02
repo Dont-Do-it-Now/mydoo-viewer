@@ -941,11 +941,33 @@ function repeatFind(direction) {
   else if (findMatches.length) showFindMatch(findIndex + direction);
   return true;
 }
-function visibleTextNode(node) {
+const hiddenFindSelector = "[hidden],script,style,template,svg,.mermaid";
+function visibleTextNode(node, layoutProbe) {
   const parent = node.parentElement;
-  if (!parent || !node.data || parent.closest("[hidden],script,style,template,svg,.mermaid")) return false;
-  // Text hidden by style/ancestor layout is not a document search result.
-  return parent.getClientRects().length > 0 && getComputedStyle(parent).visibility === "visible";
+  if (!parent || !node.data || (layoutProbe.checkExcluded && parent.closest(hiddenFindSelector))) return false;
+  // Ordinary elements use their existing layout box. A display:contents
+  // wrapper has no box of its own, but its text can still occupy layout.
+  if (parent.getClientRects().length > 0) return getComputedStyle(parent).visibility === "visible";
+  // When supported, reject a hidden containing box before probing text.
+  // A boxless ancestor may itself be display:contents, so keep walking it.
+  let ancestor = parent.parentElement;
+  while (ancestor && ancestor !== viewer && typeof ancestor.checkVisibility === "function" && !ancestor.checkVisibility()) {
+    if (getComputedStyle(ancestor).display !== "contents") return false;
+    ancestor = ancestor.parentElement;
+  }
+  const style = getComputedStyle(parent);
+  if (style.display !== "contents" || style.visibility !== "visible") return false;
+  const range = layoutProbe.range ??= document.createRange();
+  range.selectNodeContents(node);
+  return range.getClientRects().length > 0;
+}
+function layoutLineBreak(node, checkDetails, checkExcluded) {
+  // visibility:hidden still occupies layout and separates the lines;
+  // hidden/display:none or a collapsed disclosure does not.
+  if ((checkExcluded && node.closest(hiddenFindSelector)) || (checkDetails && isHiddenByDetails(node))) return false;
+  // Default checkVisibility ignores visibility:hidden, just as required for
+  // a real layout break, and avoids fetching the rectangle when available.
+  return typeof node.checkVisibility === "function" ? node.checkVisibility() : node.getClientRects().length > 0;
 }
 // A word constituent includes Unicode letters, marks, numbers, connector
 // punctuation and join controls. Inspect whole code points, not UTF-16
@@ -970,9 +992,15 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
   const pattern = new RegExp(escaped, findMatchCase.checked ? "gu" : "giu");
   const wholeWord = findWholeWord.checked;
   // Ordinary documents need no per-node disclosure ancestor walk.
-  const visible = viewer.querySelector("details:not([open])") === null
-    ? visibleTextNode
-    : node => !isHiddenByDetails(node) && visibleTextNode(node);
+  const checkDetails = viewer.querySelector("details:not([open])") !== null;
+  const visible = checkDetails
+    ? (node, probe) => !isHiddenByDetails(node) && visibleTextNode(node, probe)
+    : visibleTextNode;
+  // Avoid an ancestor selector search for every text node/break when
+  // the document contains none of the excluded element types.
+  const checkExcluded = viewer.closest(hiddenFindSelector) !== null ||
+    viewer.querySelector(hiddenFindSelector) !== null;
+  const layoutProbe = {range: null, checkExcluded};
   let block = null;
   let parts = [], segments = [], length = 0;
   const scanBlock = () => {
@@ -1003,10 +1031,10 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
   const walker = document.createTreeWalker(viewer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   for (let node = walker.nextNode(); node && !findCapped; node = walker.nextNode()) {
     if (node.nodeType === 1) {
-      if (node.tagName === "BR") { scanBlock(); block = null; }
+      if (node.tagName === "BR" && layoutLineBreak(node, checkDetails, checkExcluded)) { scanBlock(); block = null; }
       continue;
     }
-    if (!visible(node)) continue;
+    if (!visible(node, layoutProbe)) continue;
     const nextBlock = node.parentElement.closest(findBlockSelector) || viewer;
     if (nextBlock !== block) { scanBlock(); block = nextBlock; }
     if (findCapped) break;

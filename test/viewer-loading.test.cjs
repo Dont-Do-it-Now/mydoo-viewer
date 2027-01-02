@@ -31,8 +31,12 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       },
       querySelector(selector) {
         if (selector === "details:not([open])") return this.disclosures?.find(item => !item.open) ?? null;
+        if (selector.startsWith("[hidden]")) return this.searchNodes?.find(node =>
+          node.nodeType === 3 ? node.parentElement?.closest(selector) : node.closest?.(selector)
+        ) ?? null;
         return this.querySelectorAll(selector)[0] ?? null;
       },
+      closest() { return null; },
       contains(item) { return this.headings.includes(item) || !item?.tagName; },
       setAttribute(name, value) { this.attributes[name] = value; },
       getAttribute(name) { return this.attributes[name] ?? null; },
@@ -66,6 +70,8 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
     createRange() { return {
       setStart(node, offset) { this.startContainer=node; this.startOffset=offset; },
       setEnd(node, offset) { this.endContainer=node; this.endOffset=offset; },
+      selectNodeContents(node) { this.probedNode=node; },
+      getClientRects() { return this.probedNode?.hasTextRects === false ? [] : [{}]; },
       getBoundingClientRect() { return {top:700,bottom:720,left:0,right:100}; },
     }; },
     addEventListener(type, handler) {
@@ -90,7 +96,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
     NodeFilter:{SHOW_TEXT:4,SHOW_ELEMENT:1},
     CSS:rangeHighlights ? {highlights} : undefined,
     Highlight:rangeHighlights ? class { constructor(...ranges){this.range=ranges[0];this.ranges=ranges;} } : undefined,
-    getComputedStyle:()=>({visibility:"visible"}),
+    getComputedStyle:element=>({visibility:element.computedVisibility ?? "visible",display:element.computedDisplay ?? "block"}),
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
     DOMPurify: { sanitize(value) { return value; } },
   });
@@ -112,7 +118,14 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       for(const group of groups){
         const block=element("p");
         for(const value of group){
-          if(value===null){nodes.push({nodeType:1,tagName:"BR"});continue;}
+          if(value===null){
+            const br=element("br");
+            br.nodeType=1;
+            br.parentElement=block;
+            br.closest=()=>null;
+            nodes.push(br);
+            continue;
+          }
           const text=typeof value==="string"?value:value.text;
           const parent=element("span");
           parent.closest=selector=>selector.includes("[hidden]")?(value.hidden?parent:null):block;
@@ -1599,4 +1612,58 @@ test("outline current location does not select a hidden disclosure heading", asy
   // Hidden headings remain explicit navigation targets.
   panel.children[1].click();
   assert.equal(details.open, true);
+});
+
+test("find includes visible text in boxless display-contents wrappers", async () => {
+  const h = harness();
+  const opened = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes = h.textGroups([["alpha","beta","gamma"],["actual","hidden","end"]]);
+  for (const node of [nodes[1], nodes[4]]) {
+    node.parentElement.computedDisplay = "contents";
+    node.parentElement.getClientRects = () => [];
+  }
+  // A transparent wrapper under display:none has no text range layout.
+  nodes[4].hasTextRects = false;
+  h.key("f");
+  const query = h.node("#find-query");
+  query.value = "alphabetagamma";
+  query.input();
+  assert.equal(h.node("#find-status").textContent, "1 / 1");
+  assert.equal(h.highlight().startContainer, nodes[0]);
+  assert.equal(h.highlight().endContainer, nodes[2]);
+  query.value = "actualhiddenend";
+  query.input();
+  assert.match(h.node("#find-status").textContent, /없음/);
+  query.value = "actualend";
+  query.input();
+  assert.equal(h.node("#find-status").textContent, "1 / 1");
+});
+
+test("find joins around non-layout breaks but not visible or layout-only line breaks", async () => {
+  const h = harness();
+  const opened = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes = h.textGroups([
+    ["left",null,"right"], ["line",null,"break"],
+    ["style",null,"none"], ["layout",null,"break"],
+  ]);
+  nodes[1].closest = selector => selector.includes("[hidden]") ? nodes[1] : null;
+  nodes[1].getClientRects = () => [];
+  nodes[7].getClientRects = () => [];
+  nodes[10].computedVisibility = "hidden"; // visibility:hidden still makes a layout line break
+  h.key("f");
+  const query = h.node("#find-query");
+  for (const value of ["leftright","stylenone"]) {
+    query.value = value;
+    query.input();
+    assert.equal(h.node("#find-status").textContent, "1 / 1");
+  }
+  for (const value of ["linebreak","layoutbreak"]) {
+    query.value = value;
+    query.input();
+    assert.match(h.node("#find-status").textContent, /없음/);
+  }
 });
