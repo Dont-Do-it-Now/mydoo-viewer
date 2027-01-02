@@ -58,7 +58,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
   const document = {
     querySelector(key) { if (!nodes.has(key)) nodes.set(key, element()); return nodes.get(key); },
     createElement: element,
-    createTreeWalker(root) { let index=0; return {nextNode:()=>root.searchNodes?.[index++] || null}; },
+    createTreeWalker(root) { root.findWalks=(root.findWalks||0)+1; let index=0; return {nextNode:()=>root.searchNodes?.[index++] || null}; },
     createRange() { return {
       setStart(node, offset) { this.startContainer=node; this.startOffset=offset; },
       setEnd(node, offset) { this.endContainer=node; this.endOffset=offset; },
@@ -1289,4 +1289,171 @@ test("100 synthetic explorer failures perform no document rewrites or extra docu
   assert.equal(h.calls.filter(call => call.command === "read_file").length, 1);
   assert.equal(h.read(), "Reading");
   assert.match(h.node("#sidebar-error").textContent, /synthetic failure 99/);
+});
+
+
+test("repeated Ctrl+F only focuses the current search and never rescans or jumps", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Synthetic"));
+  await doc;
+  h.textGroups([["match match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  h.click("#find-next");
+  const match = h.highlight();
+  const viewer = h.node("#viewer");
+  const walks = viewer.findWalks;
+  viewer.lastScroll = null;
+  h.node("#find-query").focused = false;
+  for (let i = 0; i < 100; i++) assert.equal(h.key("f"), true);
+  assert.equal(h.node("#find-query").focused, true);
+  assert.equal(viewer.findWalks, walks);
+  assert.equal(h.highlight(), match);
+  assert.equal(viewer.lastScroll, null);
+  assert.equal(h.node("#find-status").textContent, "2 / 3");
+});
+
+test("Ctrl/Meta+G and F3 repeat find forward and backward without scanning again", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Synthetic"));
+  await doc;
+  h.textGroups([["match match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  const walks = h.node("#viewer").findWalks;
+  h.node("#find-query").focused = false;
+  assert.equal(h.key("g"), true);
+  assert.equal(h.node("#find-status").textContent, "2 / 3");
+  assert.equal(h.key("g", {ctrlKey:false,metaKey:true}), true);
+  assert.equal(h.node("#find-status").textContent, "3 / 3");
+  assert.equal(h.key("F3", {ctrlKey:false}), true);
+  assert.equal(h.node("#find-status").textContent, "1 / 3");
+  assert.equal(h.key("F3", {ctrlKey:false,shiftKey:true}), true);
+  assert.equal(h.node("#find-status").textContent, "3 / 3");
+  assert.equal(h.key("g", {shiftKey:true}), true);
+  assert.equal(h.node("#find-status").textContent, "2 / 3");
+  assert.equal(h.node("#viewer").findWalks, walks);
+  assert.equal(h.node("#find-query").focused, false);
+});
+
+test("closed search resumes the same ordinal or advances exactly once with repeat shortcut", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Synthetic"));
+  await doc;
+  h.textGroups([["match match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  h.click("#find-next");
+  h.click("#find-next");
+  assert.equal(h.node("#find-status").textContent, "3 / 3");
+  h.key("Escape", {ctrlKey:false});
+  assert.equal(h.key("f"), true);
+  assert.equal(h.node("#find-status").textContent, "3 / 3");
+  h.key("Escape", {ctrlKey:false});
+  const walks = h.node("#viewer").findWalks;
+  assert.equal(h.key("F3", {ctrlKey:false}), true);
+  assert.equal(h.node("#find-status").textContent, "1 / 3");
+  assert.equal(h.node("#viewer").findWalks, walks+1);
+  h.key("Escape", {ctrlKey:false});
+  assert.equal(h.key("g", {shiftKey:true}), true);
+  assert.equal(h.node("#find-status").textContent, "3 / 3");
+});
+
+test("repeat shortcuts do not hijack other modifiers or a missing or new document query", async () => {
+  const h = harness();
+  assert.equal(h.key("g"), false);
+  assert.equal(h.key("F3", {ctrlKey:false}), false);
+  let doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Synthetic"));
+  await doc;
+  assert.equal(h.key("F3", {ctrlKey:false}), false);
+  h.textGroups([["match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  assert.equal(h.key("g", {altKey:true}), false);
+  assert.equal(h.key("F3", {ctrlKey:true}), false);
+  assert.equal(h.key("F3", {ctrlKey:false,altKey:true}), false);
+  assert.equal(h.node("#find-status").textContent, "1 / 2");
+  assert.equal(h.key("g"), true);
+  h.key("Escape", {ctrlKey:false});
+  doc = h.open("new.txt");
+  h.pending.get("read_file:new.txt").resolve(text("New"));
+  await doc;
+  assert.equal(h.node("#find-query").value, "");
+  assert.equal(h.key("g"), false);
+  assert.equal(h.key("F3", {ctrlKey:false}), false);
+  assert.equal(h.node("#find-panel").hidden, true);
+});
+
+test("closed ordinal is clamped to newly refreshed matches when reopened", async () => {
+  const h = harness();
+  let doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Synthetic"));
+  await doc;
+  h.textGroups([["match match match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  h.click("#find-prev");
+  assert.equal(h.node("#find-status").textContent, "4 / 4");
+  h.key("Escape", {ctrlKey:false});
+  const reload = h.reload();
+  h.pending.get("file_stamp:synthetic.txt").resolve({modified_ms:2,size:2});
+  await new Promise(setImmediate);
+  h.textGroups([["match match"]]);
+  h.pending.get("read_file:synthetic.txt").resolve({...text("Updated"), stamp:{modified_ms:2,size:2}});
+  await reload;
+  h.key("f");
+  assert.equal(h.node("#find-status").textContent, "2 / 2");
+});
+
+
+test("details visibility change refreshes visible find results without jumping", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<p>Fixture</p>"));
+  await doc;
+  h.textGroups([["match"], [{text:"match", hidden:true}]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent, "1 / 1");
+  const viewer = h.node("#viewer");
+  const walks = viewer.findWalks;
+  viewer.lastScroll = null;
+  h.textGroups([["match"], ["match"]]);
+  viewer.toggle({target:{tagName:"DETAILS"}});
+  assert.equal(viewer.findWalks, walks+1);
+  assert.equal(h.node("#find-status").textContent, "1 / 2");
+  assert.equal(viewer.lastScroll, null);
+});
+
+
+test("repeating a closed search after a shrinking refresh advances from the clamped ordinal", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Synthetic"));
+  await doc;
+  h.textGroups([["match match match match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  h.click("#find-prev");
+  assert.equal(h.node("#find-status").textContent, "5 / 5");
+  h.key("Escape", {ctrlKey:false});
+  const reload = h.reload();
+  h.pending.get("file_stamp:synthetic.txt").resolve({modified_ms:2,size:2});
+  await new Promise(setImmediate);
+  h.textGroups([["match match"]]);
+  h.pending.get("read_file:synthetic.txt").resolve({...text("Updated"), stamp:{modified_ms:2,size:2}});
+  await reload;
+  assert.equal(h.key("F3", {ctrlKey:false}), true);
+  assert.equal(h.node("#find-status").textContent, "1 / 2");
 });

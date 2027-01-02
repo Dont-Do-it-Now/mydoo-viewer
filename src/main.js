@@ -27,6 +27,7 @@ let findMatches = [];
 let findIndex = -1;
 let findCapped = false;
 let findSelection = null;
+let closedFind = null;
 let outlineEntries = [];
 let outlineKind = null;
 
@@ -781,8 +782,13 @@ $("#btn-zoom-reset").addEventListener("click", () => applyDocumentZoom(100));
 // 키바인딩
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (!e.altKey && ((ctrl && key === "g") || (!ctrl && key === "f3"))) {
+    if (repeatFind(e.shiftKey ? -1 : 1)) e.preventDefault();
+    return;
+  }
   if (!ctrl) return;
-  if (!e.altKey && e.key.toLowerCase() === "f") {
+  if (!e.altKey && key === "f") {
     if (!findButton.disabled && !openingFile) {
       e.preventDefault();
       openFind();
@@ -847,7 +853,19 @@ function clearFindMatches() {
   findPrev.disabled = findNext.disabled = true;
   findStatus.textContent = "";
 }
+function findOptions() {
+  return {
+    query: findInput.value.trim(),
+    matchCase: !!findMatchCase.checked,
+    wholeWord: !!findWholeWord.checked,
+  };
+}
 function closeFind(restoreFocus = false, clearQuery = false) {
+  if (clearQuery) closedFind = null;
+  else if (!findPanel.hidden) {
+    // Keep only the ordinal and query/options, never a DOM range after close.
+    closedFind = findIndex >= 0 ? { ...findOptions(), index: findIndex } : null;
+  }
   clearFindMatches();
   findPanel.hidden = true;
   findButton.setAttribute("aria-expanded", "false");
@@ -858,13 +876,36 @@ function resetDocumentFind() {
   closeFind(false, true);
   findButton.disabled = true;
 }
-function openFind() {
+function openFind({ direction = 0, focus = true } = {}) {
   if (findButton.disabled || openingFile) return;
+  const wasHidden = findPanel.hidden;
   findPanel.hidden = false;
   findButton.setAttribute("aria-expanded", "true");
-  findInput.focus();
-  findInput.select?.();
-  if (findInput.value.trim()) runFind();
+  if (focus) {
+    findInput.focus();
+    findInput.select?.();
+  }
+  // Ctrl+F while already open is just a focus action. Input/options and
+  // document refresh have their own search paths; do not discard the range.
+  if (!wasHidden) return;
+  const options = findOptions();
+  if (!options.query) return;
+  const remembered = closedFind && closedFind.query === options.query &&
+    closedFind.matchCase === options.matchCase && closedFind.wholeWord === options.wholeWord;
+  if (remembered && direction) {
+    // Rebuild ranges once and clamp the retained ordinal on a changed
+    // document before stepping. Only the final result scrolls.
+    runFind({ initialIndex: closedFind.index, scroll: false });
+    if (findMatches.length) showFindMatch(findIndex + direction);
+  } else {
+    runFind({ initialIndex: remembered ? closedFind.index : direction < 0 ? FIND_LIMIT - 1 : 0 });
+  }
+}
+function repeatFind(direction) {
+  if (findButton.disabled || openingFile || !findInput.value.trim()) return false;
+  if (findPanel.hidden) openFind({ direction, focus: false });
+  else if (findMatches.length) showFindMatch(findIndex + direction);
+  return true;
 }
 function visibleTextNode(node) {
   const parent = node.parentElement;
@@ -974,6 +1015,13 @@ findButton.addEventListener("click", () => findPanel.hidden ? openFind() : close
 findInput.addEventListener("input", runFind);
 findMatchCase.addEventListener("change", runFind);
 findWholeWord.addEventListener("change", runFind);
+// HTML details can change which text is visible without replacing the
+// document. Keep current results accurate without making focus a rescan.
+viewer.addEventListener("toggle", e => {
+  if (e.target.tagName === "DETAILS" && !findPanel.hidden && !findButton.disabled) {
+    runFind({ initialIndex: findIndex, scroll: false });
+  }
+}, true);
 findInput.addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); showFindMatch(findIndex + (e.shiftKey ? -1 : 1)); }
 });
