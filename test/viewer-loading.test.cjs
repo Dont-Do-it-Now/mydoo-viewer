@@ -1938,3 +1938,60 @@ test("outline supports arrow and Home/End keyboard focus without changing the re
   const page=fs.readFileSync(path.join(__dirname,"../src/index.html"),"utf8");
   assert.match(page, /id="btn-outline"[^>]*title="[^"]*Home\/End/);
 });
+
+test("IME preedit does not search or hijack the Enter key that commits text", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  h.textGroups([["한글 한글"],["문서 문서"]]);
+  h.key("f");
+  const input=h.node("#find-query"), status=h.node("#find-status"), viewer=h.node("#viewer");
+  input.value="한글"; input.input();
+  h.click("#find-next");
+  assert.equal(status.textContent,"2 / 2");
+  const before=viewer.findWalks;
+  input.compositionstart?.({});
+  input.value="ㅁ"; input.input({isComposing:true});
+  input.value="무"; input.input({isComposing:true});
+  input.value="문서"; input.input({isComposing:true});
+  assert.equal(viewer.findWalks,before,"preedit must not walk the whole document");
+  assert.equal(status.textContent,"2 / 2");
+  let prevented=false;
+  input.keydown({key:"Enter",isComposing:true,preventDefault(){prevented=true;}});
+  assert.equal(prevented,false);
+  assert.equal(h.key("g",{target:input,isComposing:true}),false);
+  assert.equal(h.key("Escape",{ctrlKey:false,target:input,isComposing:true}),false);
+  input.compositionend?.({});
+  assert.equal(viewer.findWalks,before+1);
+  assert.equal(status.textContent,"1 / 2");
+  input.input({isComposing:false}); // engines with a final input after compositionend
+  assert.equal(viewer.findWalks,before+1);
+  input.keydown({key:"Enter",preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(status.textContent,"2 / 2");
+  input.value="한글";input.input();
+  assert.equal(viewer.findWalks,before+2);
+  assert.equal(status.textContent,"1 / 2");
+});
+
+test("IME Enter and document keys respect already-handled and legacy composing events", async () => {
+  const h=harness();
+  const opened=h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  h.textGroups([["한글 한글"]]);
+  h.key("f");
+  const input=h.node("#find-query"), status=h.node("#find-status");
+  input.value="한글";input.input();
+  let prevented=false;
+  for(const options of [{isComposing:true},{keyCode:229},{defaultPrevented:true}]){
+    input.keydown({key:"Enter",...options,preventDefault(){prevented=true;}});
+    assert.equal(prevented,false);
+    assert.equal(status.textContent,"1 / 2");
+    assert.equal(h.key("g",{target:input,...options}),!!options.defaultPrevented);
+    assert.equal(status.textContent,"1 / 2");
+  }
+  assert.equal(h.key("Escape",{ctrlKey:false,target:input,keyCode:229}),false);
+  assert.equal(h.node("#find-panel").hidden,false);
+});

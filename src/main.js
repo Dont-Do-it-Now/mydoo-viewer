@@ -31,6 +31,8 @@ let closedFind = null;
 let findLayoutObserver = null;
 let findLayoutTimer = null;
 let findLayoutSize = null;
+let findComposing = false;
+let committedFindValue = null;
 let outlineEntries = [];
 let outlineKind = null;
 let lastOpenedReaderPanel = null;
@@ -817,8 +819,14 @@ $("#btn-zoom-out").addEventListener("click", () => applyDocumentZoom(documentZoo
 $("#btn-zoom-in").addEventListener("click", () => applyDocumentZoom(documentZoom + ZOOM_STEP));
 $("#btn-zoom-reset").addEventListener("click", () => applyDocumentZoom(100));
 
+// Some WebViews expose keyCode 229 when the IME consumes a key even
+// without isComposing. Do not turn a candidate-selection key into navigation.
+function composingKey(e) {
+  return e.isComposing || e.keyCode === 229 || (findComposing && e.target === findInput);
+}
 // 키바인딩
 document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || composingKey(e)) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (!e.altKey && ((ctrl && key === "g") || (!ctrl && key === "f3"))) {
@@ -922,6 +930,8 @@ function scheduleFindLayoutRefresh() {
   }, 120);
 }
 function closeFind(restoreFocus = false, clearQuery = false) {
+  findComposing = false;
+  committedFindValue = null;
   cancelFindLayoutRefresh();
   findLayoutObserver?.disconnect();
   findLayoutSize = null;
@@ -1054,6 +1064,7 @@ function isFindWordCharacterAt(text, index) {
   return findWordCharacter.test(String.fromCodePoint(text.codePointAt(index)));
 }
 function runFind({ initialIndex = 0, scroll = true, preferredRange = null } = {}) {
+  if (findComposing) return;
   cancelFindLayoutRefresh();
   clearFindMatches();
   if (findButton.disabled || findPanel.hidden) return;
@@ -1171,7 +1182,26 @@ findHighlightAll.disabled = !supportsRangeHighlights();
 if (findHighlightAll.disabled) findHighlightAll.title = "이 환경에서는 전체 강조를 지원하지 않습니다.";
 findHighlightAll.addEventListener("change", updateAllFindHighlights);
 findButton.addEventListener("click", () => findPanel.hidden ? openFind() : closeFind(true));
-findInput.addEventListener("input", runFind);
+// IME preedit (for example Korean, Chinese and Japanese) is transient.
+// Keep the existing result and avoid a DOM walk on every partial syllable.
+findInput.addEventListener("compositionstart", () => {
+  findComposing = true;
+  committedFindValue = null;
+});
+findInput.addEventListener("compositionend", () => {
+  if (!findComposing) return;
+  findComposing = false;
+  committedFindValue = findInput.value;
+  runFind();
+});
+findInput.addEventListener("input", e => {
+  if (findComposing || e?.isComposing) return;
+  // Depending on the engine, commit may also dispatch an input event
+  // with the same value. Search only once for that committed text.
+  const repeatedCommit = committedFindValue === findInput.value;
+  committedFindValue = null;
+  if (!repeatedCommit) runFind();
+});
 findMatchCase.addEventListener("change", runFind);
 findWholeWord.addEventListener("change", runFind);
 // HTML details can change which text is visible without replacing the
@@ -1182,7 +1212,7 @@ viewer.addEventListener("toggle", e => {
   }
 }, true);
 findInput.addEventListener("keydown", e => {
-  if (e.key === "Enter") { e.preventDefault(); showFindMatch(findIndex + (e.shiftKey ? -1 : 1)); }
+  if (e.key === "Enter" && !e.defaultPrevented && !findComposing && !composingKey(e)) { e.preventDefault(); showFindMatch(findIndex + (e.shiftKey ? -1 : 1)); }
 });
 findPrev.addEventListener("click", () => showFindMatch(findIndex - 1));
 findNext.addEventListener("click", () => showFindMatch(findIndex + 1));
@@ -1293,7 +1323,7 @@ outlinePanel.addEventListener("keydown", e => {
 // panel (or the last opened one when focus is elsewhere), preserving the
 // other panel's query, highlights and navigation state.
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing ||
+  if (e.key !== "Escape" || e.defaultPrevented || composingKey(e) ||
       (findPanel.hidden && outlinePanel.hidden)) return;
   const target = e.target;
   const inFind = !findPanel.hidden && target &&
