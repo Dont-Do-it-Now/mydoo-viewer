@@ -29,6 +29,10 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
         if (selector === "[id],a[name]") return this.headings.filter(el => el.getAttribute("id") || el.getAttribute("name"));
         return [];
       },
+      querySelector(selector) {
+        if (selector === "details:not([open])") return this.disclosures?.find(item => !item.open) ?? null;
+        return this.querySelectorAll(selector)[0] ?? null;
+      },
       contains(item) { return this.headings.includes(item) || !item?.tagName; },
       setAttribute(name, value) { this.attributes[name] = value; },
       getAttribute(name) { return this.attributes[name] ?? null; },
@@ -1510,4 +1514,89 @@ test("outline reveals collapsed heading without opening unrelated details", asyn
   assert.equal(details.open, true);
   assert.equal(h.node("#document-outline").hidden, true);
   assert.equal(h.calls.length, before);
+});
+
+test("find excludes collapsed disclosure content even when layout rects exist", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const viewer = h.node("#viewer");
+  const [outside, outerSummary, direct, paragraph, innerSummary, innerDirect,
+    deeper, secondarySummary, openSummary, openBody] = h.textGroups(
+    ["outside", "outer summary", "direct", "paragraph", "inner summary",
+      "inner direct", "deeper", "secondary summary", "open summary", "open body"]
+      .map(label => ["needle " + label])
+  );
+  // Chrome can expose layout rects for descendants of closed details.
+  function element(id, tagName, parentElement, open = false) {
+    const item = h.node(id);
+    item.tagName = tagName;
+    item.parentElement = parentElement;
+    item.open = open;
+    item.closest = selector => selector.includes("[hidden]") ? null : item;
+    return item;
+  }
+  const outer = element("#outer-details", "DETAILS", viewer);
+  const first = element("#outer-summary", "SUMMARY", outer);
+  const second = element("#outer-secondary-summary", "SUMMARY", outer);
+  const inner = element("#inner-details", "DETAILS", outer);
+  const innerFirst = element("#inner-summary", "SUMMARY", inner);
+  const open = element("#open-details", "DETAILS", viewer, true);
+  const openFirst = element("#open-summary", "SUMMARY", open);
+  viewer.disclosures = [outer, inner, open];
+  outer.children = [first, direct, paragraph.parentElement, inner, second];
+  inner.children = [innerFirst, innerDirect, deeper.parentElement];
+  open.children = [openFirst, openBody.parentElement];
+  outside.parentElement.parentElement = viewer;
+  outerSummary.parentElement.parentElement = first;
+  direct.parentElement = outer;
+  paragraph.parentElement.parentElement = outer;
+  innerSummary.parentElement.parentElement = innerFirst;
+  innerDirect.parentElement = inner;
+  deeper.parentElement.parentElement = inner;
+  secondarySummary.parentElement.parentElement = second;
+  openSummary.parentElement.parentElement = openFirst;
+  openBody.parentElement.parentElement = open;
+
+  h.key("f");
+  h.node("#find-highlight-all").checked = true;
+  h.node("#find-query").value = "needle";
+  h.node("#find-query").input();
+  assert.equal(h.node("#find-status").textContent, "1 / 4");
+  assert.deepEqual(Array.from(h.allHighlights().ranges, range => range.startContainer.data),
+    ["needle outside", "needle outer summary", "needle open summary", "needle open body"]);
+  viewer.lastScroll = null;
+  outer.open = true;
+  viewer.toggle({target:outer});
+  assert.equal(h.node("#find-status").textContent, "1 / 8");
+  inner.open = true;
+  viewer.toggle({target:inner});
+  assert.equal(h.node("#find-status").textContent, "1 / 10");
+  outer.open = false;
+  viewer.toggle({target:outer});
+  assert.equal(h.node("#find-status").textContent, "1 / 4");
+  assert.equal(viewer.lastScroll, null);
+});
+
+test("outline current location does not select a hidden disclosure heading", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>Visible</h1><h2>Hidden</h2>"));
+  await opened;
+  const viewer = h.node("#viewer");
+  const [visible, hidden] = viewer.headings;
+  visible.parentElement = viewer;
+  const details = {tagName:"DETAILS",open:false,parentElement:viewer,children:[hidden]};
+  viewer.disclosures = [details];
+  hidden.parentElement = details;
+  visible.getBoundingClientRect = () => ({top:-20});
+  hidden.getBoundingClientRect = () => ({top:0});
+  h.click("#btn-outline");
+  const panel = h.node("#document-outline");
+  assert.equal(panel.children[0].attributes["aria-current"], "location");
+  assert.equal(panel.children[1].attributes["aria-current"], undefined);
+  // Hidden headings remain explicit navigation targets.
+  panel.children[1].click();
+  assert.equal(details.open, true);
 });

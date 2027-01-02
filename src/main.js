@@ -351,6 +351,24 @@ function navigateDocumentFragment(href) {
   target.scrollIntoView({ block: "start", inline: "nearest" });
 }
 
+function firstDetailsSummary(details) {
+  for (const child of details.children) {
+    if (child.tagName === "SUMMARY") return child;
+  }
+  return null;
+}
+
+// A closed details can still report layout rectangles for undisplayed
+// descendants (including direct text). Only its first summary remains
+// visible; nested closed disclosures must satisfy every ancestor.
+function isHiddenByDetails(node) {
+  let child = node;
+  for (let parent = child.parentElement; parent && parent !== viewer; child = parent, parent = parent.parentElement) {
+    if (parent.tagName === "DETAILS" && !parent.open && child !== firstDetailsSummary(parent)) return true;
+  }
+  return false;
+}
+
 // Native fragment navigation reveals collapsed details automatically, but
 // our sanitized local navigation uses focus/scroll instead of changing URL.
 // Open only details containing the requested target (outside their visible
@@ -360,7 +378,7 @@ function revealDocumentTarget(target) {
   let child = target;
   for (let parent = child.parentElement; parent && parent !== viewer; child = parent, parent = parent.parentElement) {
     if (parent.tagName !== "DETAILS" || parent.open) continue;
-    const summary = Array.from(parent.children).find(element => element.tagName === "SUMMARY");
+    const summary = firstDetailsSummary(parent);
     if (child !== summary) closed.push(parent);
   }
   for (let i = closed.length - 1; i >= 0; i--) closed[i].open = true;
@@ -951,6 +969,10 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
   const escaped = Array.from(query, ch => "\\^$.*+?()[]{}|".includes(ch) ? "\\" + ch : ch).join("");
   const pattern = new RegExp(escaped, findMatchCase.checked ? "gu" : "giu");
   const wholeWord = findWholeWord.checked;
+  // Ordinary documents need no per-node disclosure ancestor walk.
+  const visible = viewer.querySelector("details:not([open])") === null
+    ? visibleTextNode
+    : node => !isHiddenByDetails(node) && visibleTextNode(node);
   let block = null;
   let parts = [], segments = [], length = 0;
   const scanBlock = () => {
@@ -984,7 +1006,7 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
       if (node.tagName === "BR") { scanBlock(); block = null; }
       continue;
     }
-    if (!visibleTextNode(node)) continue;
+    if (!visible(node)) continue;
     const nextBlock = node.parentElement.closest(findBlockSelector) || viewer;
     if (nextBlock !== block) { scanBlock(); block = nextBlock; }
     if (findCapped) break;
@@ -1078,9 +1100,10 @@ function refreshOutline(kind) {
 // layout. Choose the nearest heading at/above the top of the document pane.
 function currentOutlineHeading() {
   const top = viewer.getBoundingClientRect().top + 16;
+  const checkDetails = viewer.querySelector("details:not([open])") !== null;
   let first = null, current = null;
   for (const { heading } of outlineEntries) {
-    if (!heading.getClientRects().length || getComputedStyle(heading).visibility !== "visible") continue;
+    if ((checkDetails && isHiddenByDetails(heading)) || !heading.getClientRects().length || getComputedStyle(heading).visibility !== "visible") continue;
     if (!first) first = heading;
     if (heading.getBoundingClientRect().top <= top) current = heading;
   }
