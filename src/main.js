@@ -28,6 +28,9 @@ let findIndex = -1;
 let findCapped = false;
 let findSelection = null;
 let closedFind = null;
+let findLayoutObserver = null;
+let findLayoutTimer = null;
+let findLayoutSize = null;
 let outlineEntries = [];
 let outlineKind = null;
 
@@ -893,7 +896,34 @@ function findOptions() {
     wholeWord: !!findWholeWord.checked,
   };
 }
+// Media queries and responsive container layouts can change which text
+// is visible. Watch only the open search; coalesce a resize drag into
+// one rescan after the viewport settles, with no idle polling.
+function currentFindLayout() {
+  return [window.innerWidth, window.innerHeight, window.devicePixelRatio,
+    viewer.clientWidth, viewer.clientHeight].join(":");
+}
+function cancelFindLayoutRefresh() {
+  if (findLayoutTimer !== null) clearTimeout(findLayoutTimer);
+  findLayoutTimer = null;
+}
+function scheduleFindLayoutRefresh() {
+  if (findPanel.hidden || findButton.disabled || !findInput.value.trim()) return;
+  // Avoid reading clientWidth/clientHeight during a resize drag: it
+  // can force layout on every event. Measure once after the debounce.
+  cancelFindLayoutRefresh();
+  const request = fileRequestId;
+  findLayoutTimer = setTimeout(() => {
+    findLayoutTimer = null;
+    if (request !== fileRequestId || findPanel.hidden || findButton.disabled ||
+        !findInput.value.trim() || currentFindLayout() === findLayoutSize) return;
+    runFind({ initialIndex: findIndex, scroll: false, preferredRange: findMatches[findIndex] });
+  }, 120);
+}
 function closeFind(restoreFocus = false, clearQuery = false) {
+  cancelFindLayoutRefresh();
+  findLayoutObserver?.disconnect();
+  findLayoutSize = null;
   if (clearQuery) closedFind = null;
   else if (!findPanel.hidden) {
     // Keep only the ordinal and query/options, never a DOM range after close.
@@ -914,6 +944,7 @@ function openFind({ direction = 0, focus = true } = {}) {
   const wasHidden = findPanel.hidden;
   findPanel.hidden = false;
   findButton.setAttribute("aria-expanded", "true");
+  if (wasHidden) findLayoutObserver?.observe(viewer);
   if (focus) {
     findInput.focus();
     findInput.select?.();
@@ -1019,8 +1050,10 @@ function isFindWordCharacterAt(text, index) {
   return findWordCharacter.test(String.fromCodePoint(text.codePointAt(index)));
 }
 function runFind({ initialIndex = 0, scroll = true, preferredRange = null } = {}) {
+  cancelFindLayoutRefresh();
   clearFindMatches();
   if (findButton.disabled || findPanel.hidden) return;
+  findLayoutSize = currentFindLayout();
   const query = findInput.value.trim();
   if (!query) { findStatus.textContent = "검색어를 입력하세요."; return; }
   if (query.length > 200) { findStatus.textContent = "검색어는 최대 200자입니다."; return; }
@@ -1126,6 +1159,10 @@ function showFindMatch(index, { scroll = true } = {}) {
 }
 
 resetDocumentFind();
+if (typeof ResizeObserver === "function") {
+  findLayoutObserver = new ResizeObserver(scheduleFindLayoutRefresh);
+}
+window.addEventListener("resize", scheduleFindLayoutRefresh);
 findHighlightAll.disabled = !supportsRangeHighlights();
 if (findHighlightAll.disabled) findHighlightAll.title = "이 환경에서는 전체 강조를 지원하지 않습니다.";
 findHighlightAll.addEventListener("change", updateAllFindHighlights);

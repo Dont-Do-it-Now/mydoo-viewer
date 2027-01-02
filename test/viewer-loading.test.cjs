@@ -16,6 +16,8 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
   const documentHandlers = new Map();
   const windowHandlers = new Map();
   const pending = new Map();
+  const timers = new Map();
+  let timerId = 0, resizeCallback = null;
   const nodes = new Map();
   function element(tagName = "") {
     return {
@@ -92,7 +94,14 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
     localStorage: { getItem(key) { return saved.get(key) ?? null; },
       setItem(key, value) { saved.set(key, value); } },
     history: { state: null, replaceState(value) { this.state = value; historyWrites.push(value.file); }, pushState(value) { this.state = value; historyWrites.push(value.file); } },
-    Uint8Array, atob, setTimeout() {}, clearTimeout() {},
+    Uint8Array, atob,
+    setTimeout(callback, delay) { const id = ++timerId; timers.set(id, {callback, delay}); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe() { resizeCallback = this.callback; }
+      disconnect() { resizeCallback = null; }
+    },
     NodeFilter:{SHOW_TEXT:4,SHOW_ELEMENT:1},
     CSS:rangeHighlights ? {highlights} : undefined,
     Highlight:rangeHighlights ? class { constructor(...ranges){this.range=ranges[0];this.ranges=ranges;} } : undefined,
@@ -113,6 +122,17 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       return anchor;
     },
     calls,
+    resize(width, height = 600, observer = false) {
+      context.window.innerWidth = width; context.window.innerHeight = height;
+      const viewer = document.querySelector("#viewer");
+      viewer.clientWidth = width; viewer.clientHeight = height;
+      if (observer) resizeCallback?.([]);
+      else windowHandlers.get("resize")?.();
+    },
+    flushResize() {
+      for (const [id, timer] of [...timers]) if (timer.delay === 120) { timers.delete(id); timer.callback(); }
+    },
+    pendingResize: () => [...timers.values()].filter(timer => timer.delay === 120).length,
     textGroups(groups) {
       const nodes=[];
       for(const group of groups){
@@ -1733,4 +1753,44 @@ test("opening earlier disclosures keeps the same visible match and updates its o
   assert.equal(h.node("#find-status").textContent, "1 / 1");
   assert.equal(h.highlight().startContainer, nodes[2]);
   assert.equal(viewer.lastScroll, null);
+});
+
+test("responsive resize refreshes find once, preserves current range, and stops on close", async () => {
+  const h = harness();
+  h.resize(800);
+  const doc = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<p>Fixture</p>"));
+  await doc;
+  const nodes = h.textGroups([[{text:"match", hidden:true}], ["match match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  h.click("#find-next");
+  const viewer = h.node("#viewer");
+  const oldClosest = nodes[0].parentElement.closest;
+  nodes[0].parentElement.closest = selector => selector.includes("[hidden]") ? null : oldClosest(selector);
+  const walks = viewer.findWalks;
+  viewer.lastScroll = null;
+  h.resize(900);
+  h.resize(950, 600, true);
+  h.resize(980);
+  assert.equal(viewer.findWalks, walks);
+  assert.equal(h.pendingResize(), 1);
+  h.flushResize();
+  assert.equal(viewer.findWalks, walks + 1);
+  assert.equal(h.node("#find-status").textContent, "3 / 3");
+  assert.equal(h.highlight().startContainer, nodes[1]);
+  assert.equal(h.highlight().startOffset, 6);
+  assert.equal(viewer.lastScroll, null);
+  h.resize(980);
+  h.flushResize();
+  assert.equal(viewer.findWalks, walks + 1);
+  assert.equal(h.pendingResize(), 0);
+  h.resize(800);
+  assert.equal(h.pendingResize(), 1);
+  h.key("Escape", {ctrlKey:false});
+  assert.equal(h.pendingResize(), 0);
+  h.resize(700);
+  h.flushResize();
+  assert.equal(viewer.findWalks, walks + 1);
 });
