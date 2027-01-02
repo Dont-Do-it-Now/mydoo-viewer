@@ -35,6 +35,9 @@ let findComposing = false;
 let committedFindValue = null;
 let outlineEntries = [];
 let outlineKind = null;
+let outlineItems = null;
+let outlineCurrentItem = null;
+let outlineLocationTimer = null;
 let lastOpenedReaderPanel = null;
 
 let currentDir = null;
@@ -933,7 +936,7 @@ function closeFind(restoreFocus = false, clearQuery = false) {
   findComposing = false;
   committedFindValue = null;
   cancelFindLayoutRefresh();
-  findLayoutObserver?.disconnect();
+  if (outlinePanel.hidden) findLayoutObserver?.disconnect();
   findLayoutSize = null;
   if (clearQuery) closedFind = null;
   else if (!findPanel.hidden) {
@@ -1175,9 +1178,9 @@ function showFindMatch(index, { scroll = true } = {}) {
 
 resetDocumentFind();
 if (typeof ResizeObserver === "function") {
-  findLayoutObserver = new ResizeObserver(scheduleFindLayoutRefresh);
+  findLayoutObserver = new ResizeObserver(() => { scheduleFindLayoutRefresh(); scheduleOutlineLocation(); });
 }
-window.addEventListener("resize", scheduleFindLayoutRefresh);
+window.addEventListener("resize", () => { scheduleFindLayoutRefresh(); scheduleOutlineLocation(); });
 findHighlightAll.disabled = !supportsRangeHighlights();
 if (findHighlightAll.disabled) findHighlightAll.title = "이 환경에서는 전체 강조를 지원하지 않습니다.";
 findHighlightAll.addEventListener("change", updateAllFindHighlights);
@@ -1207,7 +1210,9 @@ findWholeWord.addEventListener("change", runFind);
 // HTML details can change which text is visible without replacing the
 // document. Keep current results accurate without making focus a rescan.
 viewer.addEventListener("toggle", e => {
-  if (e.target.tagName === "DETAILS" && !findPanel.hidden && !findButton.disabled) {
+  if (e.target.tagName !== "DETAILS") return;
+  scheduleOutlineLocation();
+  if (!findPanel.hidden && !findButton.disabled) {
     runFind({ initialIndex: findIndex, scroll: false, preferredRange: findMatches[findIndex] });
   }
 }, true);
@@ -1220,6 +1225,11 @@ $("#find-close").addEventListener("click", () => closeFind(true));
 
 // Build a local document outline from the sanitized, displayed headings.
 function closeOutline(restoreFocus = false) {
+  if (outlineLocationTimer !== null) clearTimeout(outlineLocationTimer);
+  outlineLocationTimer = null;
+  outlineItems = null;
+  outlineCurrentItem = null;
+  if (findPanel.hidden) findLayoutObserver?.disconnect();
   outlinePanel.hidden = true;
   outlinePanel.textContent = "";
   outlineButton.setAttribute("aria-expanded", "false");
@@ -1258,6 +1268,24 @@ function currentOutlineHeading() {
   return current || first;
 }
 
+// Keep the location marker accurate when readers scroll or reflow an
+// open document. Coalesce a scroll/resize burst into one geometry scan;
+// do not poll, rebuild buttons, move keyboard focus or scroll the panel.
+function scheduleOutlineLocation() {
+  if (outlinePanel.hidden || !outlineItems) return;
+  if (outlineLocationTimer !== null) clearTimeout(outlineLocationTimer);
+  const items = outlineItems;
+  outlineLocationTimer = setTimeout(() => {
+    outlineLocationTimer = null;
+    if (outlinePanel.hidden || outlineItems !== items) return;
+    const current = items.get(currentOutlineHeading()) || null;
+    if (current === outlineCurrentItem) return;
+    outlineCurrentItem?.removeAttribute("aria-current");
+    current?.setAttribute("aria-current", "location");
+    outlineCurrentItem = current;
+  }, 80);
+}
+
 function toggleOutline() {
   if (!outlinePanel.hidden) {
     closeOutline(true);
@@ -1265,6 +1293,7 @@ function toggleOutline() {
   }
   if (outlineButton.disabled) return;
   const currentHeading = currentOutlineHeading();
+  outlineItems = new Map();
   let currentItem = null;
   for (const { heading, label, level } of outlineEntries) {
     const item = document.createElement("button");
@@ -1289,9 +1318,12 @@ function toggleOutline() {
       if (document.activeElement !== heading && !outlineButton.disabled) outlineButton.focus();
       heading.scrollIntoView({ block: "start", inline: "nearest" });
     });
+    outlineItems.set(heading, item);
     outlinePanel.appendChild(item);
   }
+  outlineCurrentItem = currentItem;
   outlinePanel.hidden = false;
+  findLayoutObserver?.observe(viewer);
   lastOpenedReaderPanel = outlinePanel;
   outlineButton.setAttribute("aria-expanded", "true");
   (currentItem || outlinePanel.children[0])?.focus();
@@ -1299,6 +1331,7 @@ function toggleOutline() {
 
 clearOutline();
 outlineButton.addEventListener("click", toggleOutline);
+viewer.addEventListener("scroll", scheduleOutlineLocation, { passive: true });
 // Native buttons remain in the Tab order; the optional list navigation
 // shortcuts move focus only, leaving activation to Enter/Space. Use
 // sibling pointers rather than enumerating a potentially long outline.

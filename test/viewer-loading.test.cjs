@@ -42,6 +42,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       contains(item) { return this.headings.includes(item) || !item?.tagName; },
       setAttribute(name, value) { this.attributes[name] = value; },
       getAttribute(name) { return this.attributes[name] ?? null; },
+      removeAttribute(name) { delete this.attributes[name]; },
       hasAttribute(name) { return Object.hasOwn(this.attributes, name); },
       focus() { this.focused = true; document.activeElement = this; },
       select() {},
@@ -134,6 +135,10 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       for (const [id, timer] of [...timers]) if (timer.delay === 120) { timers.delete(id); timer.callback(); }
     },
     pendingResize: () => [...timers.values()].filter(timer => timer.delay === 120).length,
+    flushOutline() {
+      for (const [id, timer] of [...timers]) if (timer.delay === 80) { timers.delete(id); timer.callback(); }
+    },
+    pendingOutline: () => [...timers.values()].filter(timer => timer.delay === 80).length,
     textGroups(groups) {
       const nodes=[];
       for(const group of groups){
@@ -1994,4 +1999,96 @@ test("IME Enter and document keys respect already-handled and legacy composing e
   }
   assert.equal(h.key("Escape",{ctrlKey:false,target:input,keyCode:229}),false);
   assert.equal(h.node("#find-panel").hidden,false);
+});
+
+
+test("open outline updates the reading marker after a scroll burst without moving keyboard focus", async () => {
+  const h=harness();
+  const opened=h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>First</h1><h2>Second</h2><h2>Third</h2>"));
+  await opened;
+  const viewer=h.node("#viewer");
+  let offset=0, reads=0;
+  viewer.headings.forEach((heading,i)=>heading.getBoundingClientRect=()=>{reads++;return {top:i*100-offset};});
+  h.click("#btn-outline");
+  const outline=h.node("#document-outline"), [first,second,third]=outline.children;
+  assert.equal(first.getAttribute("aria-current"),"location");
+  first.focus();
+  const initialReads=reads;
+  offset=205;
+  for(let i=0;i<30;i++)viewer.scroll?.({});
+  assert.equal(reads,initialReads,"scroll burst must not scan synchronously");
+  assert.equal(h.pendingOutline(),1,"one settled update only");
+  h.flushOutline();
+  assert.equal(third.getAttribute("aria-current"),"location");
+  assert.equal(first.getAttribute("aria-current"),null);
+  assert.equal(second.getAttribute("aria-current"),null);
+  assert.equal(h.activeElement(),first);
+  assert.equal(reads,initialReads+3);
+  offset=102;viewer.scroll?.({});h.flushOutline();
+  assert.equal(second.getAttribute("aria-current"),"location");
+  assert.equal(third.getAttribute("aria-current"),null);
+  assert.equal(h.activeElement(),first);
+  offset=0;viewer.scroll?.({});
+  h.click("#btn-outline");
+  assert.equal(h.pendingOutline(),0);
+  const afterClose=reads;
+  viewer.scroll?.({});h.flushOutline();
+  assert.equal(reads,afterClose,"closed outline has no scroll scanning");
+});
+
+test("outline marker refresh excludes collapsed headings and cancels stale document work", async () => {
+  const h=harness();
+  const opened=h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>Visible</h1><h2>Disclosure</h2>"));
+  await opened;
+  const viewer=h.node("#viewer"), [visible,hidden]=viewer.headings;
+  const details={tagName:"DETAILS",open:true,parentElement:viewer,children:[hidden]};
+  viewer.disclosures=[details];hidden.parentElement=details;
+  visible.getBoundingClientRect=()=>({top:-100});
+  hidden.getBoundingClientRect=()=>({top:-10});
+  h.click("#btn-outline");
+  const outline=h.node("#document-outline"), [first,second]=outline.children;
+  assert.equal(second.getAttribute("aria-current"),"location");
+  details.open=false;viewer.toggle?.({target:details});
+  h.flushOutline();
+  assert.equal(first.getAttribute("aria-current"),"location");
+  assert.equal(second.getAttribute("aria-current"),null);
+  viewer.scroll?.({});
+  const replacement=h.open("next.html");
+  assert.equal(h.pendingOutline(),0);
+  h.pending.get("read_file:next.html").resolve(html("<h1>New</h1>"));
+  await replacement;
+  h.flushOutline();
+  assert.equal(outline.hidden,true);
+});
+
+test("shared resize observation remains active until the last reader panel closes", async () => {
+  const h=harness();
+  const opened=h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>First</h1><h2>Second</h2>"));
+  await opened;
+  const viewer=h.node("#viewer");
+  let offset=0;
+  viewer.headings.forEach((heading,i)=>heading.getBoundingClientRect=()=>({top:i*100-offset}));
+  h.textGroups([["word word"]]);
+  h.click("#btn-outline");
+  h.key("f");
+  h.node("#find-query").value="word";h.node("#find-query").input();
+  h.click("#find-close");
+  offset=101;
+  h.resize(800,600,true);
+  assert.equal(h.pendingOutline(),1);
+  h.flushOutline();
+  assert.equal(h.node("#document-outline").children[1].getAttribute("aria-current"),"location");
+  h.key("f");
+  h.click("#btn-outline");
+  h.resize(700,600,true);
+  assert.equal(h.pendingOutline(),0);
+  assert.equal(h.pendingResize(),1);
+  h.flushResize();
+  assert.equal(h.node("#find-status").textContent,"1 / 2");
+  h.click("#find-close");
+  h.resize(600,600,true);
+  assert.equal(h.pendingResize(),0);
 });
