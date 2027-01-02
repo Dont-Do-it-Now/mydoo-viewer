@@ -844,7 +844,6 @@ document.addEventListener("keydown", (e) => {
 
 // Find uses ranges in the existing, sanitized document. It never wraps or
 // rewrites rendered HTML, and does not search the surrounding application UI.
-const findBlockSelector = "p,h1,h2,h3,h4,h5,h6,li,td,th,pre,div,article,section,blockquote,dt,dd,caption,figcaption";
 function supportsRangeHighlights() {
   return typeof CSS !== "undefined" && CSS.highlights && typeof Highlight === "function";
 }
@@ -947,7 +946,11 @@ function visibleTextNode(node, layoutProbe) {
   if (!parent || !node.data || (layoutProbe.checkExcluded && parent.closest(hiddenFindSelector))) return false;
   // Ordinary elements use their existing layout box. A display:contents
   // wrapper has no box of its own, but its text can still occupy layout.
-  if (parent.getClientRects().length > 0) return getComputedStyle(parent).visibility === "visible";
+  if (parent.getClientRects().length > 0) {
+    const style = getComputedStyle(parent);
+    layoutProbe.display = style.display;
+    return style.visibility === "visible";
+  }
   // When supported, reject a hidden containing box before probing text.
   // A boxless ancestor may itself be display:contents, so keep walking it.
   let ancestor = parent.parentElement;
@@ -957,9 +960,42 @@ function visibleTextNode(node, layoutProbe) {
   }
   const style = getComputedStyle(parent);
   if (style.display !== "contents" || style.visibility !== "visible") return false;
+  layoutProbe.display = style.display;
   const range = layoutProbe.range ??= document.createRange();
   range.selectNodeContents(node);
   return range.getClientRects().length > 0;
+}
+// Search phrases follow rendered block boundaries, not tag names: a DIV
+// made inline/contents does not break a phrase, whereas a block SPAN does.
+// Cache only the current scan's nearest layout boundary per element.
+function isFindBlockDisplay(display) {
+  if (display === "inline" || display === "contents") return false;
+  return display === "block" || display === "flow-root" || display === "flex" ||
+    display === "grid" || display === "list-item" || display === "table" ||
+    display.startsWith("table-") || display.startsWith("block ") ||
+    (display.endsWith("list-item") && !display.startsWith("inline"));
+}
+function findTextBlock(parent, probe) {
+  let block = probe.blocks.get(parent);
+  if (block) return block;
+  if (isFindBlockDisplay(probe.display)) {
+    probe.blocks.set(parent, parent);
+    return parent;
+  }
+  let element = parent.parentElement;
+  while (element && element !== viewer) {
+    const known = probe.blocks.get(element);
+    if (known) { block = known; break; }
+    if (isFindBlockDisplay(getComputedStyle(element).display)) {
+      block = element;
+      probe.blocks.set(element, element);
+      break;
+    }
+    element = element.parentElement;
+  }
+  block ||= viewer;
+  probe.blocks.set(parent, block);
+  return block;
 }
 function layoutLineBreak(node, checkDetails, checkExcluded) {
   // visibility:hidden still occupies layout and separates the lines;
@@ -1000,7 +1036,7 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
   // the document contains none of the excluded element types.
   const checkExcluded = viewer.closest(hiddenFindSelector) !== null ||
     viewer.querySelector(hiddenFindSelector) !== null;
-  const layoutProbe = {range: null, checkExcluded};
+  const layoutProbe = {range: null, checkExcluded, display: "", blocks: new WeakMap()};
   let block = null;
   let parts = [], segments = [], length = 0;
   const scanBlock = () => {
@@ -1035,7 +1071,7 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
       continue;
     }
     if (!visible(node, layoutProbe)) continue;
-    const nextBlock = node.parentElement.closest(findBlockSelector) || viewer;
+    const nextBlock = findTextBlock(node.parentElement, layoutProbe);
     if (nextBlock !== block) { scanBlock(); block = nextBlock; }
     if (findCapped) break;
     segments.push({node, start:length, end:length + node.data.length});

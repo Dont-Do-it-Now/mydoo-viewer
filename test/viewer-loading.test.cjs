@@ -96,7 +96,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
     NodeFilter:{SHOW_TEXT:4,SHOW_ELEMENT:1},
     CSS:rangeHighlights ? {highlights} : undefined,
     Highlight:rangeHighlights ? class { constructor(...ranges){this.range=ranges[0];this.ranges=ranges;} } : undefined,
-    getComputedStyle:element=>({visibility:element.computedVisibility ?? "visible",display:element.computedDisplay ?? "block"}),
+    getComputedStyle:element=>({visibility:element.computedVisibility ?? "visible",display:element.computedDisplay ?? (["SPAN","B","EM","A"].includes(element.tagName) ? "inline" : "block")}),
     mammoth: { convertToHtml() { return new Promise((resolve, reject) => pending.set("docx", { resolve, reject })); } },
     DOMPurify: { sanitize(value) { return value; } },
   });
@@ -117,6 +117,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       const nodes=[];
       for(const group of groups){
         const block=element("p");
+        block.parentElement=document.querySelector("#viewer");
         for(const value of group){
           if(value===null){
             const br=element("br");
@@ -128,6 +129,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
           }
           const text=typeof value==="string"?value:value.text;
           const parent=element("span");
+          parent.parentElement=block;
           parent.closest=selector=>selector.includes("[hidden]")?(value.hidden?parent:null):block;
           nodes.push({nodeType:3,data:text,parentElement:parent});
         }
@@ -1665,5 +1667,35 @@ test("find joins around non-layout breaks but not visible or layout-only line br
     query.value = value;
     query.input();
     assert.match(h.node("#find-status").textContent, /없음/);
+  }
+});
+
+test("find uses rendered block boundaries rather than the original tag name", async () => {
+  const h = harness();
+  const opened = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<p>Fixture</p>"));
+  await opened;
+  const nodes = h.textGroups([["alpha","beta","gamma"],["left","middle","right"],["first","second","third"],["one"],["two"],["plain ","inline"," text"]]);
+  for (const [index, display] of [[1,"contents"],[4,"inline"]]) {
+    const parent = nodes[index].parentElement;
+    parent.tagName = "DIV";
+    parent.computedDisplay = display;
+    parent.closest = selector => selector.includes("[hidden]") ? null : parent;
+    if (display === "contents") parent.getClientRects = () => [];
+  }
+  nodes[7].parentElement.computedDisplay = "block";
+  h.key("f");
+  const query = h.node("#find-query");
+  for (const [value, start, end] of [["alphabetagamma",0,2],["leftmiddleright",3,5],["plain inline text",11,13]]) {
+    query.value = value;
+    query.input();
+    assert.equal(h.node("#find-status").textContent, "1 / 1", value);
+    assert.equal(h.highlight().startContainer, nodes[start]);
+    assert.equal(h.highlight().endContainer, nodes[end]);
+  }
+  for (const value of ["firstsecond","secondthird","onetwo"]) {
+    query.value = value;
+    query.input();
+    assert.match(h.node("#find-status").textContent, /없음/, value);
   }
 });
