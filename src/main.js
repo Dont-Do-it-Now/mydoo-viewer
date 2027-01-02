@@ -1018,7 +1018,7 @@ function isFindWordCharacterAt(text, index) {
   }
   return findWordCharacter.test(String.fromCodePoint(text.codePointAt(index)));
 }
-function runFind({ initialIndex = 0, scroll = true } = {}) {
+function runFind({ initialIndex = 0, scroll = true, preferredRange = null } = {}) {
   clearFindMatches();
   if (findButton.disabled || findPanel.hidden) return;
   const query = findInput.value.trim();
@@ -1037,6 +1037,14 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
   const checkExcluded = viewer.closest(hiddenFindSelector) !== null ||
     viewer.querySelector(hiddenFindSelector) !== null;
   const layoutProbe = {range: null, checkExcluded, display: "", blocks: new WeakMap()};
+  // A disclosure changes the visible match order but not the document.
+  // Snapshot the current range endpoints once; compare against the
+  // already-calculated text offsets while rebuilding matches.
+  const preferredStart = preferredRange?.startContainer;
+  const preferredStartOffset = preferredRange?.startOffset;
+  const preferredEnd = preferredRange?.endContainer;
+  const preferredEndOffset = preferredRange?.endOffset;
+  let preferredIndex = -1;
   let block = null;
   let parts = [], segments = [], length = 0;
   const scanBlock = () => {
@@ -1057,9 +1065,14 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
       endIndex = Math.max(endIndex, startIndex);
       while (endIndex + 1 < segments.length && end > segments[endIndex].end) endIndex++;
       const first = segments[startIndex], last = segments[endIndex];
+      const startOffset = start - first.start, endOffset = end - last.start;
+      if (first.node === preferredStart && startOffset === preferredStartOffset &&
+          last.node === preferredEnd && endOffset === preferredEndOffset) {
+        preferredIndex = findMatches.length;
+      }
       const range = document.createRange();
-      range.setStart(first.node, start - first.start);
-      range.setEnd(last.node, end - last.start);
+      range.setStart(first.node, startOffset);
+      range.setEnd(last.node, endOffset);
       findMatches.push(range);
     }
     parts = []; segments = []; length = 0;
@@ -1082,7 +1095,10 @@ function runFind({ initialIndex = 0, scroll = true } = {}) {
   if (!findMatches.length) { findStatus.textContent = "일치 항목 없음"; return; }
   findPrev.disabled = findNext.disabled = false;
   updateAllFindHighlights();
-  showFindMatch(Math.max(0, Math.min(initialIndex, findMatches.length - 1)), { scroll });
+  // If the old match is no longer visible, retain the clamped ordinal
+  // fallback. Ordinary input and document replacement have no preferred range.
+  showFindMatch(preferredIndex >= 0 ? preferredIndex :
+    Math.max(0, Math.min(initialIndex, findMatches.length - 1)), { scroll });
 }
 function showFindMatch(index, { scroll = true } = {}) {
   if (!findMatches.length) return;
@@ -1121,7 +1137,7 @@ findWholeWord.addEventListener("change", runFind);
 // document. Keep current results accurate without making focus a rescan.
 viewer.addEventListener("toggle", e => {
   if (e.target.tagName === "DETAILS" && !findPanel.hidden && !findButton.disabled) {
-    runFind({ initialIndex: findIndex, scroll: false });
+    runFind({ initialIndex: findIndex, scroll: false, preferredRange: findMatches[findIndex] });
   }
 }, true);
 findInput.addEventListener("keydown", e => {

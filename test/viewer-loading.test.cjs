@@ -1699,3 +1699,38 @@ test("find uses rendered block boundaries rather than the original tag name", as
     assert.match(h.node("#find-status").textContent, /없음/, value);
   }
 });
+
+test("opening earlier disclosures keeps the same visible match and updates its ordinal", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<p>Fixture</p>"));
+  await doc;
+  const nodes = h.textGroups([[{text:"match", hidden:true}], ["match match"], ["match"]]);
+  h.key("f");
+  h.node("#find-query").value = "match";
+  h.node("#find-query").input();
+  h.click("#find-next");
+  assert.equal(h.node("#find-status").textContent, "2 / 3");
+  assert.equal(h.highlight().startContainer, nodes[1]);
+  assert.equal(h.highlight().startOffset, 6);
+  const viewer = h.node("#viewer");
+  viewer.lastScroll = null;
+  const oldClosest = nodes[0].parentElement.closest;
+  nodes[0].parentElement.closest = selector => selector.includes("[hidden]") ? null : oldClosest(selector);
+  viewer.toggle({target:{tagName:"DETAILS"}});
+  assert.equal(h.node("#find-status").textContent, "3 / 4");
+  assert.equal(h.highlight().startContainer, nodes[1]);
+  assert.equal(h.highlight().startOffset, 6);
+  assert.equal(viewer.lastScroll, null);
+  nodes[0].parentElement.closest = oldClosest;
+  viewer.toggle({target:{tagName:"DETAILS"}});
+  assert.equal(h.node("#find-status").textContent, "2 / 3");
+  assert.equal(h.highlight().startContainer, nodes[1]);
+  assert.equal(h.highlight().startOffset, 6);
+  const chosen = nodes[1].parentElement.closest;
+  nodes[1].parentElement.closest = selector => selector.includes("[hidden]") ? nodes[1].parentElement : chosen(selector);
+  viewer.toggle({target:{tagName:"DETAILS"}});
+  assert.equal(h.node("#find-status").textContent, "1 / 1");
+  assert.equal(h.highlight().startContainer, nodes[2]);
+  assert.equal(viewer.lastScroll, null);
+});
