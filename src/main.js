@@ -167,10 +167,13 @@ async function openFile(path, options = {}) {
     // until replacement is ready. Capture the reader's latest position, not
     // the position at the start of a potentially slow read/conversion.
     const viewport = refreshingCurrent ? { top: viewer.scrollTop, left: viewer.scrollLeft } : null;
+    const previousFindIndex = refreshingCurrent ? findIndex : -1;
     replacementStarted = true;
     if (refreshingCurrent) {
       clearOutline();
-      resetDocumentFind();
+      // Ranges point to the old DOM. Clear them before replacement, but
+      // preserve the reader's query, toolbar and search options.
+      clearFindMatches();
     }
     currentFile = path;
     currentFileStamp = file.stamp;
@@ -182,6 +185,10 @@ async function openFile(path, options = {}) {
     viewer.scrollLeft = viewport?.left ?? 0;
     refreshOutline(file.kind);
     findButton.disabled = !["markdown", "html", "text", "docx-html", "hwpx", "hwp"].includes(file.kind);
+    if (refreshingCurrent) {
+      if (findButton.disabled) resetDocumentFind();
+      else if (!findPanel.hidden) runFind({ initialIndex: previousFindIndex, scroll: false });
+    }
     updateFileHistory(path, previousFile, options);
     return true;
   } catch (err) {
@@ -856,7 +863,7 @@ function isFindWordCharacterAt(text, index) {
   }
   return findWordCharacter.test(String.fromCodePoint(text.codePointAt(index)));
 }
-function runFind() {
+function runFind({ initialIndex = 0, scroll = true } = {}) {
   clearFindMatches();
   if (findButton.disabled || findPanel.hidden) return;
   const query = findInput.value.trim();
@@ -910,9 +917,9 @@ function runFind() {
   if (!findMatches.length) { findStatus.textContent = "일치 항목 없음"; return; }
   findPrev.disabled = findNext.disabled = false;
   updateAllFindHighlights();
-  showFindMatch(0);
+  showFindMatch(Math.max(0, Math.min(initialIndex, findMatches.length - 1)), { scroll });
 }
-function showFindMatch(index) {
+function showFindMatch(index, { scroll = true } = {}) {
   if (!findMatches.length) return;
   clearFindHighlight();
   findIndex = (index + findMatches.length) % findMatches.length;
@@ -926,6 +933,7 @@ function showFindMatch(index) {
     if (selection) { selection.removeAllRanges(); selection.addRange(range); findSelection = range; }
   }
   findStatus.textContent = `${findIndex + 1} / ${findMatches.length}${findCapped ? "+" : ""}`;
+  if (!scroll) return;
   const rect = range.getBoundingClientRect(), bounds = viewer.getBoundingClientRect();
   // Scroll the document, not the search field or outside application chrome.
   const zoom = documentZoom / 100;
