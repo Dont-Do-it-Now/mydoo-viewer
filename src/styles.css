@@ -194,6 +194,20 @@ body.resizing iframe, body.resizing #viewer { pointer-events: none; }
   text-align: left;
 }
 
+#sidebar-error {
+  flex-shrink: 0;
+  max-height: 6em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.4;
+}
+#sidebar-error[hidden] { display: none; }
+
 .tree {
   list-style: none;
   margin: 0;

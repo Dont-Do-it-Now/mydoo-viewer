@@ -6,6 +6,7 @@ const tree = $("#tree");
 const viewer = $("#viewer");
 const currentFileLabel = $("#current-file");
 const sidebarPath = $("#sidebar-path");
+const sidebarError = $("#sidebar-error");
 const toast = $("#toast");
 const linkMenu = $("#link-menu");
 const linkMenuOpen = $("#link-menu-open");
@@ -92,6 +93,18 @@ function renderTree(entries) {
   }
 }
 
+// Explorer navigation failures are not document failures. Leave the last
+// successful listing and all current document ranges/outline intact.
+function showSidebarError(message) {
+  sidebarError.hidden = false;
+  sidebarError.textContent = message;
+}
+function clearSidebarError() {
+  sidebarError.textContent = "";
+  sidebarError.hidden = true;
+}
+clearSidebarError();
+
 async function loadDir(dir) {
   const requestId = ++directoryRequestId;
   try {
@@ -101,8 +114,9 @@ async function loadDir(dir) {
     sidebarPath.textContent = dir;
     sidebarPath.title = dir;
     renderTree(entries);
+    clearSidebarError();
   } catch (err) {
-    if (requestId === directoryRequestId) showError(`폴더를 읽을 수 없음: ${err}`);
+    if (requestId === directoryRequestId) showSidebarError(`폴더를 읽을 수 없음: ${err}`);
   }
 }
 
@@ -115,8 +129,9 @@ async function loadDrives() {
     sidebarPath.textContent = "내 PC";
     sidebarPath.title = "";
     renderTree(drives);
+    clearSidebarError();
   } catch (err) {
-    if (requestId === directoryRequestId) showError(`드라이브를 읽을 수 없음: ${err}`);
+    if (requestId === directoryRequestId) showSidebarError(`드라이브를 읽을 수 없음: ${err}`);
   }
 }
 
@@ -591,15 +606,22 @@ function highlightInTree(path) {
   }
 }
 
-async function openSidebarWithDefault() {
-  // 사이드바 열릴 때 기본 진입점 — 홈
-  if (!currentDir) {
-    const requestId = ++directoryRequestId;
+async function loadHome({ fallbackToDrives = false } = {}) {
+  const requestId = ++directoryRequestId;
+  try {
     const home = await invoke("home_dir");
     if (requestId !== directoryRequestId) return;
     if (home) await loadDir(home);
-    else await loadDrives();
+    else if (fallbackToDrives) await loadDrives();
+    else showSidebarError("홈 폴더를 확인할 수 없습니다.");
+  } catch (err) {
+    if (requestId === directoryRequestId) showSidebarError(`홈 폴더를 확인할 수 없음: ${err}`);
   }
+}
+
+async function openSidebarWithDefault() {
+  // 사이드바 열릴 때 기본 진입점 — 홈
+  if (!currentDir) await loadHome({ fallbackToDrives: true });
 }
 
 // 헤더 버튼 — 사이드바 토글
@@ -609,22 +631,22 @@ $("#btn-toggle-sidebar").addEventListener("click", async () => {
 });
 
 // 사이드바 내부 버튼
-$("#btn-home").addEventListener("click", async () => {
-  const requestId = ++directoryRequestId;
-  const home = await invoke("home_dir");
-  if (requestId !== directoryRequestId) return;
-  if (home) loadDir(home);
-});
+$("#btn-home").addEventListener("click", () => loadHome());
 
 $("#btn-drives").addEventListener("click", () => loadDrives());
 
 $("#btn-up").addEventListener("click", async () => {
   if (!currentDir) return;
+  const directory = currentDir;
   const requestId = ++directoryRequestId;
-  const parent = await invoke("parent_dir", { path: currentDir });
-  if (requestId !== directoryRequestId) return;
-  if (parent && parent !== currentDir) loadDir(parent);
-  else loadDrives();
+  try {
+    const parent = await invoke("parent_dir", { path: directory });
+    if (requestId !== directoryRequestId) return;
+    if (parent && parent !== directory) await loadDir(parent);
+    else await loadDrives();
+  } catch (err) {
+    if (requestId === directoryRequestId) showSidebarError(`상위 폴더를 확인할 수 없음: ${err}`);
+  }
 });
 
 // 사이드바 리사이즈 핸들
@@ -1069,14 +1091,35 @@ window.addEventListener("popstate", async (e) => {
   if (requestId === fileRequestId && currentFile === path) highlightInTree(path);
 });
 
-// 시작: 더블클릭으로 들어온 파일이 있으면 그 부모를 사이드바에 띄우고 파일 연다 (사이드바 자동 펼침)
+// 시작: 더블클릭으로 들어온 파일을 탐색기와 별개로 연다. 상위 폴더
+// 확인에 실패하거나 시간이 걸려도 문서 열기를 막지 않는다.
 (async () => {
-  const initial = await invoke("initial_file");
-  if (initial) {
-    document.body.classList.remove("no-sidebar");
-    const parent = await invoke("parent_dir", { path: initial });
-    if (parent) await loadDir(parent);
-    await openFile(initial, { replaceHistory: true });
-    highlightInTree(initial);
+  const initialFileRequest = fileRequestId;
+  const initialDirectoryRequest = directoryRequestId;
+  let initial;
+  try {
+    initial = await invoke("initial_file");
+  } catch (err) {
+    if (initialFileRequest === fileRequestId) showToast(`시작 파일을 확인할 수 없음: ${err}`);
+    return;
   }
+  if (!initial || initialFileRequest !== fileRequestId) return;
+  document.body.classList.remove("no-sidebar");
+  const openingRequest = fileRequestId + 1;
+  const documentReady = openFile(initial, { replaceHistory: true });
+  const explorerReady = (async () => {
+    if (initialDirectoryRequest !== directoryRequestId) return;
+    const requestId = ++directoryRequestId;
+    try {
+      const parent = await invoke("parent_dir", { path: initial });
+      if (requestId !== directoryRequestId || openingRequest !== fileRequestId) return;
+      if (parent) await loadDir(parent);
+    } catch (err) {
+      if (requestId === directoryRequestId && openingRequest === fileRequestId) {
+        showSidebarError(`상위 폴더를 확인할 수 없음: ${err}`);
+      }
+    }
+  })();
+  await Promise.all([documentReady, explorerReady]);
+  if (openingRequest === fileRequestId && currentFile === initial) highlightInTree(initial);
 })();

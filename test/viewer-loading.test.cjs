@@ -8,7 +8,7 @@ const source = process.env.MYDOO_TEST_SOURCE
   ? process.env.MYDOO_TEST_SOURCE
   : fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
 
-function harness(initialStorage = {}, {rangeHighlights = true} = {}) {
+function harness(initialStorage = {}, {rangeHighlights = true, initialFile = null} = {}) {
   const saved = new Map(Object.entries(initialStorage));
   const historyWrites = [];
   const calls = [];
@@ -42,7 +42,7 @@ function harness(initialStorage = {}, {rangeHighlights = true} = {}) {
       get textContent() {
         return (this._text || "") + this.children.map(child => child.textContent).join("");
       },
-      set textContent(value) { this._text = value; this.children = []; this.headings = []; if (!this.deferScrollLayout) this.scrollTop = this.scrollLeft = 0; },
+      set textContent(value) { this.writes = (this.writes || 0) + 1; this._text = value; this.children = []; this.headings = []; if (!this.deferScrollLayout) this.scrollTop = this.scrollLeft = 0; },
       set innerHTML(value) {
         this.textContent = value;
         // Synthetic fixture headings only; native rendering remains a separate check.
@@ -73,7 +73,7 @@ function harness(initialStorage = {}, {rangeHighlights = true} = {}) {
     document, window: {
       __TAURI__: { core: { invoke(command, args = {}) {
         calls.push({ command, args });
-        if (command === "initial_file") return Promise.resolve(null);
+        if (command === "initial_file") return Promise.resolve(initialFile);
         return new Promise((resolve, reject) => pending.set(command + ":" + args.path, { resolve, reject }));
       } } },
       addEventListener(type, handler) { windowHandlers.set(type, handler); }, matchMedia() { return { matches: false }; }
@@ -1148,4 +1148,145 @@ test("refresh uses the latest search text and clears stale ranges when replaceme
   assert.equal(h.highlight(), undefined);
   assert.equal(h.allHighlights(), undefined);
   assert.equal(h.node("#find-next").disabled, true);
+});
+
+
+test("a current folder failure retains the document, listing, and active find range", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>Heading</h1><p>marker</p>"));
+  await doc;
+  h.textGroups([["marker marker"]]);
+  h.key("f");
+  h.node("#find-query").value = "marker";
+  h.node("#find-query").input();
+  h.click("#find-next");
+  const range = h.highlight();
+  const position = h.node("#find-status").textContent;
+  const read = h.read();
+  const listing = h.directory("available");
+  h.pending.get("list_dir:available").resolve([{path:"available/synthetic.html", name:"synthetic.html", is_dir:false}]);
+  await listing;
+  const row = h.node("#tree").children[0];
+
+  const failed = h.directory("inaccessible");
+  h.pending.get("list_dir:inaccessible").reject(new Error("synthetic <failure>"));
+  await failed;
+  assert.equal(h.read(), read);
+  assert.equal(h.current(), "synthetic.html");
+  assert.equal(h.currentDir(), "available");
+  assert.equal(h.node("#tree").children[0], row);
+  assert.equal(h.node("#btn-outline").disabled, false);
+  assert.equal(h.node("#find-panel").hidden, false);
+  assert.equal(h.node("#find-status").textContent, position);
+  assert.equal(h.highlight(), range);
+  assert.equal(h.node("#sidebar-error").hidden, false);
+  assert.match(h.node("#sidebar-error").textContent, /synthetic <failure>/);
+
+  const retry = h.directory("inaccessible");
+  h.pending.get("list_dir:inaccessible").resolve([]);
+  await retry;
+  assert.equal(h.node("#sidebar-error").hidden, true);
+  assert.equal(h.node("#sidebar-error").textContent, "");
+  assert.equal(h.currentDir(), "inaccessible");
+  assert.equal(h.read(), read);
+});
+
+test("current drive listing failure is contained in the sidebar", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Keep reading"));
+  await doc;
+  const failed = h.drives();
+  h.pending.get("list_drives:undefined").reject(new Error("drive unavailable"));
+  await failed;
+  assert.equal(h.read(), "Keep reading");
+  assert.equal(h.current(), "synthetic.txt");
+  assert.match(h.node("#sidebar-error").textContent, /drive unavailable/);
+  assert.equal(h.node("#sidebar-error").hidden, false);
+});
+
+test("home and parent lookup rejection both remain recoverable navigation errors", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Keep reading"));
+  await doc;
+  const home = h.click("#btn-home");
+  h.pending.get("home_dir:undefined").reject(new Error("home unavailable"));
+  await home;
+  assert.match(h.node("#sidebar-error").textContent, /home unavailable/);
+  const folder = h.directory("child");
+  h.pending.get("list_dir:child").resolve([]);
+  await folder;
+  assert.equal(h.node("#sidebar-error").hidden, true);
+  const up = h.click("#btn-up");
+  h.pending.get("parent_dir:child").reject(new Error("parent unavailable"));
+  await up;
+  assert.match(h.node("#sidebar-error").textContent, /parent unavailable/);
+  assert.equal(h.currentDir(), "child");
+  assert.equal(h.read(), "Keep reading");
+});
+
+test("a superseded navigation error does not clear or overwrite a newer sidebar error", async () => {
+  const h = harness();
+  const old = h.click("#btn-home");
+  const recent = h.directory("new");
+  h.pending.get("list_dir:new").reject(new Error("new failure"));
+  await recent;
+  h.pending.get("home_dir:undefined").reject(new Error("old failure"));
+  await old;
+  assert.match(h.node("#sidebar-error").textContent, /new failure/);
+  assert.doesNotMatch(h.node("#sidebar-error").textContent, /old failure/);
+});
+
+test("startup document opens even when its parent-folder lookup fails", async () => {
+  const h = harness({}, {initialFile:"startup.txt"});
+  await new Promise(resolve => setImmediate(resolve));
+  // The initial file read is independent of optional explorer navigation.
+  assert.ok(h.pending.has("read_file:startup.txt"));
+  h.pending.get("parent_dir:startup.txt").reject(new Error("parent unavailable"));
+  h.pending.get("read_file:startup.txt").resolve(text("Startup document"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.read(), "Startup document");
+  assert.equal(h.current(), "startup.txt");
+  assert.match(h.node("#sidebar-error").textContent, /parent unavailable/);
+});
+
+test("sidebar error status is separate from the document and hidden by default", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/index.html"), "utf8");
+  assert.match(page, /<aside id="sidebar"[\s\S]*<div id="sidebar-error"[^>]*role="status"[^>]*hidden><\/div>[\s\S]*<\/aside>/);
+});
+
+
+test("a later file selection wins while startup parent resolution is pending", async () => {
+  const h = harness({}, {initialFile:"initial.txt"});
+  await new Promise(resolve => setImmediate(resolve));
+  const initialRead = h.pending.get("read_file:initial.txt");
+  assert.ok(initialRead);
+  const newer = h.open("newer.txt");
+  h.pending.get("read_file:newer.txt").resolve(text("Newer document"));
+  await newer;
+  h.pending.get("parent_dir:initial.txt").resolve("initial-parent");
+  initialRead.resolve(text("Old startup document"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.pending.has("list_dir:initial-parent"), false);
+  assert.equal(h.read(), "Newer document");
+  assert.equal(h.current(), "newer.txt");
+});
+
+test("100 synthetic explorer failures perform no document rewrites or extra document reads", async () => {
+  const h = harness();
+  const doc = h.open("synthetic.txt");
+  h.pending.get("read_file:synthetic.txt").resolve(text("Reading"));
+  await doc;
+  const before = h.node("#viewer").writes;
+  for (let i = 0; i < 100; i++) {
+    const query = h.directory("blocked-" + i);
+    h.pending.get("list_dir:blocked-" + i).reject(new Error("synthetic failure " + i));
+    await query;
+  }
+  assert.equal(h.node("#viewer").writes, before);
+  assert.equal(h.calls.filter(call => call.command === "read_file").length, 1);
+  assert.equal(h.read(), "Reading");
+  assert.match(h.node("#sidebar-error").textContent, /synthetic failure 99/);
 });
