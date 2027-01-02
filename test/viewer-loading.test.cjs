@@ -43,7 +43,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       setAttribute(name, value) { this.attributes[name] = value; },
       getAttribute(name) { return this.attributes[name] ?? null; },
       hasAttribute(name) { return Object.hasOwn(this.attributes, name); },
-      focus() { this.focused = true; },
+      focus() { this.focused = true; document.activeElement = this; },
       select() {},
       getBoundingClientRect() { return {top:0,bottom:600,left:0,right:800}; },
       getClientRects() { return [{}]; },
@@ -122,6 +122,7 @@ function harness(initialStorage = {}, {rangeHighlights = true, initialFile = nul
       return anchor;
     },
     calls,
+    activeElement: () => document.activeElement,
     resize(width, height = 600, observer = false) {
       context.window.innerWidth = width; context.window.innerHeight = height;
       const viewer = document.querySelector("#viewer");
@@ -1849,4 +1850,40 @@ test("Escape outside both panels dismisses the most recently opened panel first"
   assert.equal(h.key("Escape", {ctrlKey:false,target:viewer}), true);
   assert.equal(outline.hidden, true);
   assert.equal(find.hidden, false);
+});
+
+test("outline activation transfers keyboard focus to the revealed document heading", async () => {
+  const h = harness();
+  const loaded = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>First</h1><h2>Second</h2>"));
+  await loaded;
+  const heading = h.node("#viewer").headings[1];
+  heading.setAttribute("tabindex", "0");
+  const details = {tagName:"DETAILS",open:false,parentElement:h.node("#viewer"),children:[heading]};
+  heading.parentElement = details;
+  let focusedWhenVisible = false;
+  heading.focus = options => {
+    focusedWhenVisible = details.open && options.preventScroll;
+    h.context.document.activeElement = heading;
+  };
+  h.click("#btn-outline");
+  h.node("#document-outline").children[1].click();
+  assert.equal(h.node("#document-outline").hidden,true);
+  assert.equal(focusedWhenVisible,true);
+  assert.equal(h.activeElement(),heading);
+  assert.equal(heading.getAttribute("tabindex"),"0");
+  assert.equal(heading.scrolled.block,"start");
+  assert.equal(heading.scrolled.inline,"nearest");
+});
+
+test("outline activation returns focus to toggle when a target cannot receive focus", async () => {
+  const h = harness();
+  const loaded = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>Heading</h1>"));
+  await loaded;
+  const target = h.node("#viewer").headings[0];
+  target.focus = () => {}; // a CSS-hidden or otherwise unfocusable target
+  h.click("#btn-outline");
+  h.node("#document-outline").children[0].click();
+  assert.equal(h.activeElement(),h.node("#btn-outline"));
 });

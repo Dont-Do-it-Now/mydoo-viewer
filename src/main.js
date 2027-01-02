@@ -1251,8 +1251,12 @@ function toggleOutline() {
       // The heading must belong to the currently displayed document, even
       // while a same-file refresh is pending or has failed.
       if (outlinePanel.hidden || !viewer.contains(heading)) return;
-      closeOutline(true);
+      // A chosen location enters the document's keyboard reading order.
+      // Unlike dismissing the outline, it must not strand focus in chrome.
+      closeOutline();
       revealDocumentTarget(heading);
+      focusDocumentTarget(heading);
+      if (document.activeElement !== heading && !outlineButton.disabled) outlineButton.focus();
       heading.scrollIntoView({ block: "start", inline: "nearest" });
     });
     outlinePanel.appendChild(item);
