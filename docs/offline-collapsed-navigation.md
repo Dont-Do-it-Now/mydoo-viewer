@@ -1,0 +1,7 @@
+# Local navigation to collapsed sections
+
+HTML and Markdown can contain native `details` disclosures. Local fragment links and the document outline navigate the sanitized document without handing its URL to a browser. Before focus/scroll, expand only closed ancestor disclosures containing the requested target, outside their first visible summary. An ordinary link to a visible summary does not expand its own disclosure. Nested sections expand outside-in, unrelated sections stay closed, and stale/unknown targets retain the previous guards. This does not open another document or change native link routing.
+
+Regression: `node --check src/main.js && node --test test/viewer-loading.test.cjs` (75/77 before, 77/77 after, Node 24). The two new fixtures cover nested fragments, a visible summary, unrelated details, the outline and no native access.
+
+The same behavior was also checked in local headless Chromium 143.0.7499.0 using the actual application script, bundled DOMPurify, a synthetic HTML document and inert native-command stub. Before: both nested details stayed closed and fragment focus failed; outline also left them closed. After: both nested details opened for both navigation methods; the target received fragment focus; the unrelated disclosure and visible summary disclosure remained closed. No network request or real document was used; native routing was not called beyond initial-file/read-file stubs. This is document-navigation correctness, not a performance benchmark.

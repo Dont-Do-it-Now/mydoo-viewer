@@ -1457,3 +1457,57 @@ test("repeating a closed search after a shrinking refresh advances from the clam
   assert.equal(h.key("F3", {ctrlKey:false}), true);
   assert.equal(h.node("#find-status").textContent, "1 / 2");
 });
+
+test("local fragment reveals only containing collapsed details before focus and scroll", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>Visible</h1><h2>Nested</h2><h3>Summary</h3>"));
+  await opened;
+  const viewer = h.node("#viewer");
+  const [, target, summaryTarget] = viewer.headings;
+  target.setAttribute("id", "nested");
+  summaryTarget.setAttribute("id", "summary");
+  const outer = {tagName:"DETAILS", open:false, parentElement:viewer, children:[]};
+  const inner = {tagName:"DETAILS", open:false, parentElement:outer, children:[]};
+  const unrelated = {tagName:"DETAILS", open:false, parentElement:viewer, children:[]};
+  const summaryDetails = {tagName:"DETAILS", open:false, parentElement:viewer, children:[]};
+  const summary = {tagName:"SUMMARY", parentElement:summaryDetails};
+  summaryDetails.children = [summary];
+  summaryTarget.parentElement = summary;
+  target.parentElement = inner;
+  outer.children = [inner];
+  inner.children = [target];
+  const order = [];
+  for (const [name, details] of [["outer",outer],["inner",inner]]) {
+    let open = false;
+    Object.defineProperty(details, "open", {get:()=>open,set:value=>{open=value;order.push(name);}});
+  }
+  target.focus = () => {order.push("focus");};
+  target.scrollIntoView = () => {order.push("scroll");};
+  const before = h.calls.length;
+  await h.link("#nested");
+  assert.deepEqual(order, ["outer","inner","focus","scroll"]);
+  assert.equal(unrelated.open, false);
+  await h.link("#summary");
+  assert.equal(summaryDetails.open, false, "a visible first summary needs no expansion");
+  assert.equal(summaryTarget.focused, true);
+  assert.equal(h.calls.length, before);
+});
+
+test("outline reveals collapsed heading without opening unrelated details", async () => {
+  const h = harness();
+  const opened = h.open("fixture.html");
+  h.pending.get("read_file:fixture.html").resolve(html("<h1>Visible</h1><h2>Nested</h2>"));
+  await opened;
+  const viewer = h.node("#viewer");
+  const target = viewer.headings[1];
+  const details = {tagName:"DETAILS", open:false, parentElement:viewer, children:[target]};
+  target.parentElement = details;
+  target.scrollIntoView = () => assert.equal(details.open, true, "heading must be visible when scrolled");
+  const before = h.calls.length;
+  h.click("#btn-outline");
+  h.node("#document-outline").children[1].click();
+  assert.equal(details.open, true);
+  assert.equal(h.node("#document-outline").hidden, true);
+  assert.equal(h.calls.length, before);
+});

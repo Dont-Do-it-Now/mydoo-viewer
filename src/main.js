@@ -346,8 +346,24 @@ function navigateDocumentFragment(href) {
     showToast("문서 안에서 해당 위치를 찾을 수 없습니다.");
     return;
   }
+  revealDocumentTarget(target);
   focusDocumentTarget(target);
   target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
+// Native fragment navigation reveals collapsed details automatically, but
+// our sanitized local navigation uses focus/scroll instead of changing URL.
+// Open only details containing the requested target (outside their visible
+// first summary), from the outside in before measuring or focusing it.
+function revealDocumentTarget(target) {
+  const closed = [];
+  let child = target;
+  for (let parent = child.parentElement; parent && parent !== viewer; child = parent, parent = parent.parentElement) {
+    if (parent.tagName !== "DETAILS" || parent.open) continue;
+    const summary = Array.from(parent.children).find(element => element.tagName === "SUMMARY");
+    if (child !== summary) closed.push(parent);
+  }
+  for (let i = closed.length - 1; i >= 0; i--) closed[i].open = true;
 }
 
 function focusDocumentTarget(target) {
@@ -1095,6 +1111,7 @@ function toggleOutline() {
       // while a same-file refresh is pending or has failed.
       if (outlinePanel.hidden || !viewer.contains(heading)) return;
       closeOutline(true);
+      revealDocumentTarget(heading);
       heading.scrollIntoView({ block: "start", inline: "nearest" });
     });
     outlinePanel.appendChild(item);
