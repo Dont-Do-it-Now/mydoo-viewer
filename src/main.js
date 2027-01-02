@@ -1269,6 +1269,26 @@ function toggleOutline() {
 
 clearOutline();
 outlineButton.addEventListener("click", toggleOutline);
+// Native buttons remain in the Tab order; the optional list navigation
+// shortcuts move focus only, leaving activation to Enter/Space. Use
+// sibling pointers rather than enumerating a potentially long outline.
+outlinePanel.addEventListener("keydown", e => {
+  if (outlinePanel.hidden || e.defaultPrevented || e.isComposing ||
+      e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+      e.target?.parentElement !== outlinePanel) return;
+  const item = e.target;
+  let next;
+  switch (e.key) {
+    case "ArrowDown": next = item.nextElementSibling || item; break;
+    case "ArrowUp": next = item.previousElementSibling || item; break;
+    case "Home": next = outlinePanel.firstElementChild; break;
+    case "End": next = outlinePanel.lastElementChild; break;
+    default: return;
+  }
+  e.preventDefault();
+  next?.focus();
+});
+
 // Search and outline can be open together. Dismiss only the focused
 // panel (or the last opened one when focus is elsewhere), preserving the
 // other panel's query, highlights and navigation state.

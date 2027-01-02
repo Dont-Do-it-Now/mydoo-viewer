@@ -1887,3 +1887,54 @@ test("outline activation returns focus to toggle when a target cannot receive fo
   h.node("#document-outline").children[0].click();
   assert.equal(h.activeElement(),h.node("#btn-outline"));
 });
+
+test("outline supports arrow and Home/End keyboard focus without changing the reading location", async () => {
+  const h = harness();
+  const opened = h.open("synthetic.html");
+  h.pending.get("read_file:synthetic.html").resolve(html("<h1>First</h1><h2>Second</h2><h2>Third</h2>"));
+  await opened;
+  h.node("#viewer").headings.forEach((heading,i)=>heading.getBoundingClientRect=()=>({top:i*100}));
+  h.click("#btn-outline");
+  const panel=h.node("#document-outline"), items=panel.children;
+  panel.firstElementChild=items[0]; panel.lastElementChild=items[2];
+  for(let i=0;i<items.length;i++){
+    const item=items[i];
+    item.parentElement=panel;
+    item.previousElementSibling=items[i-1]??null;
+    item.nextElementSibling=items[i+1]??null;
+  }
+  const dispatch=(key,target= h.activeElement(), options={})=>{
+    const e={key,target,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},...options};
+    panel.keydown?.(e);
+    return e.defaultPrevented;
+  };
+  items[0].focus();
+  assert.equal(dispatch("ArrowDown"),true);
+  assert.equal(h.activeElement(),items[1]);
+  assert.equal(dispatch("End"),true);
+  assert.equal(h.activeElement(),items[2]);
+  assert.equal(dispatch("ArrowDown"),true);
+  assert.equal(h.activeElement(),items[2],"boundary clamps");
+  assert.equal(dispatch("ArrowUp"),true);
+  assert.equal(h.activeElement(),items[1]);
+  assert.equal(dispatch("Home"),true);
+  assert.equal(h.activeElement(),items[0]);
+  assert.equal(dispatch("ArrowUp"),true);
+  assert.equal(h.activeElement(),items[0]);
+  assert.equal(panel.hidden,false);
+  assert.equal(items[0].attributes["aria-current"],"location");
+  assert.equal(items[1].attributes["aria-current"],undefined);
+  assert.equal(h.node("#viewer").headings[1].scrolled,undefined);
+  for(const opt of [{ctrlKey:true},{metaKey:true},{altKey:true},{shiftKey:true},{isComposing:true}]){
+    assert.equal(dispatch("ArrowDown",items[0],opt),false);
+    assert.equal(h.activeElement(),items[0]);
+  }
+  assert.equal(dispatch("Tab"),false);
+  assert.equal(dispatch("Enter"),false);
+  assert.equal(dispatch("ArrowDown",h.node("#find-query")),false);
+  h.key("Escape",{ctrlKey:false,target:items[0]});
+  assert.equal(panel.hidden,true);
+  assert.equal(dispatch("ArrowDown",items[0]),false);
+  const page=fs.readFileSync(path.join(__dirname,"../src/index.html"),"utf8");
+  assert.match(page, /id="btn-outline"[^>]*title="[^"]*Home\/End/);
+});
